@@ -38,7 +38,7 @@ const TEXT = {
     publishing: "提交中…",
     published: "已提交",
     hintByMode: {
-      overall: "25–26 项测试 · 约 100 秒",
+      overall: "29–31 项测试（含 NPU）· 约 115 秒",
       extreme: "CPU / GPU 满载测试 · 约 50 秒",
       cpu_single: "7 项单核测试 · 约 22 秒",
       cpu_multi: "5 项多核与稳态测试 · 约 28 秒",
@@ -100,7 +100,7 @@ const TEXT = {
     publishing: "Submitting…",
     published: "Submitted",
     hintByMode: {
-      overall: "25–26 tests · ~100s",
+      overall: "29–31 tests (incl. NPU) · ~115s",
       extreme: "CPU / GPU burn-in · ~50s",
       cpu_single: "7 single-core tests · ~22s",
       cpu_multi: "5 multi-core & stability tests · ~28s",
@@ -913,7 +913,7 @@ function renderStudioBody() {
     const r = 30;
     const circ = 2 * Math.PI * r;
     const stages = state.selectedMode === "overall"
-      ? ["cpu_single", "cpu_multi", "memory", "gpu"]
+      ? ["cpu_single", "cpu_multi", "memory", "gpu", "npu"]
       : state.selectedMode === "extreme"
         ? ["extreme_cpu", "extreme_gpu"]
         : [state.selectedMode];
@@ -1023,6 +1023,18 @@ function renderStudioBody() {
           { id: "cpu_multi", label: L("modeMulti"), val: sc.cpu_multi, sub: multiSub },
           { id: "memory", label: L("modeMemory"), val: sc.memory, sub: sc.subtests?.mem_seq_read ? `Read ${sc.subtests.mem_seq_read.value} GB/s` : "" },
           { id: "gpu", label: L("modeGpu"), val: sc.gpu, sub: sc.subtests?.gpu_raymarch_3d ? `3D ${sc.subtests.gpu_raymarch_3d.value} FPS` : "" },
+          {
+            id: "npu",
+            label: L("modeNpu"),
+            val: sc.npu,
+            sub: sc.subtests?.npu_webnn_infer
+              ? `${sc.subtests.npu_webnn_infer.value} ${sc.subtests.npu_webnn_infer.unit}`
+              : sc.subtests?.npu_webgpu_fp16_gemm
+                ? `${sc.subtests.npu_webgpu_fp16_gemm.value} ${sc.subtests.npu_webgpu_fp16_gemm.unit}`
+                : sc.subtests?.npu_cpu_int8_wasm
+                  ? `CPU INT8 ${sc.subtests.npu_cpu_int8_wasm.value} GOPS`
+                  : "",
+          },
         ].filter((c) => c.val !== null && c.val !== undefined);
 
     const cs = diag.cacheStaircase;
@@ -2493,6 +2505,7 @@ async function openRunModal(runId) {
                   <div class="result-mini-card"><div class="result-mini-k">${L("modeMulti")}</div><div class="result-mini-v num">${fmtNum(run.scores.cpu_multi)}</div></div>
                   <div class="result-mini-card"><div class="result-mini-k">${L("modeMemory")}</div><div class="result-mini-v num">${fmtNum(run.scores.memory)}</div></div>
                   <div class="result-mini-card"><div class="result-mini-k">${L("modeGpu")}</div><div class="result-mini-v num">${fmtNum(run.scores.gpu)}</div></div>
+                  ${run.scores.npu ? `<div class="result-mini-card"><div class="result-mini-k">${L("modeNpu")}</div><div class="result-mini-v num">${fmtNum(run.scores.npu)}</div></div>` : ""}
                 `
             }
           </div>

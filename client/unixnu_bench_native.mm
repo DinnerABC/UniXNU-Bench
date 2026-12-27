@@ -954,10 +954,15 @@ int main(int argc, const char *argv[]) {
         double l3ns = bench_pointer_chase_ns(4 * 1024 * 1024, 0.35);
         double dramNs = bench_pointer_chase_ns(32 * 1024 * 1024, 0.55);
         send_heartbeat(uploadUrl, githubToken, benchTicket, @"memory", @"mem_cache_staircase");
-        fprintf(stderr, "[5/5] Native Metal.framework + IOSurface + VideoToolbox...\n");
+        fprintf(stderr, "[5/6] Native Metal.framework + IOSurface + VideoToolbox...\n");
         NSDictionary *metal = bench_metal_native(gpuBackendOverride);
         NSDictionary *codecs = probe_videotoolbox();
         send_heartbeat(uploadUrl, githubToken, benchTicket, @"gpu", @"gpu_metal_fp32");
+
+        fprintf(stderr, "[6/6] ANE / Metal FP16 Tensor & MPS Matrix (NPU)...\n");
+        id<MTLDevice> npuDev = MTLCreateSystemDefaultDevice();
+        NSDictionary *npuRes = bench_npu_native(npuDev, coremlModelPath);
+        send_heartbeat(uploadUrl, githubToken, benchTicket, @"npu", @"npu_metal_fp16");
 
         int cpuSingle = uxb_score_cpu_single(singleGF);
         int cpuMulti = uxb_score_cpu_multi(multiGF);
@@ -979,6 +984,31 @@ int main(int argc, const char *argv[]) {
                 subtests[@"gpu_iosurface_blit"] = @{@"score": @(uxb_score_gpu_blit([metal[@"iosurface_gbs"] doubleValue])), @"value": metal[@"iosurface_gbs"], @"unit": @"GB/s (IOSurface)"};
             }
         }
+        NSMutableArray<NSNumber *> *npuVals = [NSMutableArray array];
+        double fp16Gf = [npuRes[@"metal_fp16_gflops"] doubleValue];
+        double mpsGf = [npuRes[@"metal_mps_fp16_gflops"] doubleValue];
+        double bnnsGf = [npuRes[@"bnns_cpu_gflops"] doubleValue];
+        if (fp16Gf > 0.0) {
+            int s = (int)fmin(50000000.0, fmax(80.0, round(fp16Gf * 12.0)));
+            subtests[@"npu_metal_fp16"] = @{@"score": @(s), @"value": @(fp16Gf), @"unit": @"GFLOPS (MTL FP16)"};
+            [npuVals addObject:@(s)];
+        }
+        if (mpsGf > 0.0) {
+            int s = (int)fmin(50000000.0, fmax(80.0, round(mpsGf * 12.0)));
+            subtests[@"npu_metal_mps"] = @{@"score": @(s), @"value": @(mpsGf), @"unit": @"GFLOPS (MPS FP16)"};
+            [npuVals addObject:@(s)];
+        }
+        if (bnnsGf > 0.0) {
+            int s = (int)fmin(50000000.0, fmax(80.0, round(bnnsGf * 16.0)));
+            subtests[@"npu_bnns_cpu"] = @{@"score": @(s), @"value": @(bnnsGf), @"unit": @"GFLOPS (AMX/CPU)"};
+            [npuVals addObject:@(s)];
+        }
+        id npuScore = [NSNull null];
+        if (npuVals.count > 0) {
+            double logSum = 0.0;
+            for (NSNumber *n in npuVals) logSum += log(n.doubleValue);
+            npuScore = @((int)round(exp(logSum / npuVals.count)));
+        }
 
         NSString *proofHash = @"";
         if (uploadUrl) {
@@ -995,9 +1025,9 @@ int main(int argc, const char *argv[]) {
         NSMutableDictionary *payload = [@{
             @"schema_version": @"1.0",
             @"mode": @"overall",
-            @"client_version": @"native-apple-1.0",
+            @"client_version": @"native-apple-2.3",
             @"submitter": @"github-authenticated",
-            @"notes": [NSString stringWithFormat:@"Native Metal/Accelerate/VideoToolbox · IOSurface=%@",
+            @"notes": [NSString stringWithFormat:@"Native Metal/Accelerate/VideoToolbox/ANE · IOSurface=%@",
                        [metal[@"iosurface_ok"] boolValue] ? @"OK" : @"N/A"],
             @"os": @{
                 @"family": osFamily,
@@ -1017,6 +1047,7 @@ int main(int argc, const char *argv[]) {
                     @"codecs": codecs,
                     @"iosurface": metal[@"iosurface_ok"] ?: @NO,
                     @"nativeMetalFeatures": metal[@"native_features"] ?: @{},
+                    @"nativeNpuFeatures": npuRes ?: @{},
                     @"diagnostics": @{
                         @"cacheStaircase": @{
                             @"l1_32k": @(round(l1ns * 10.0) / 10.0),
@@ -1032,6 +1063,7 @@ int main(int argc, const char *argv[]) {
                 @"cpu_multi": @(cpuMulti),
                 @"memory": @(memScore),
                 @"gpu": gpuScore,
+                @"npu": npuScore,
                 @"subtests": subtests,
             },
         } mutableCopy];

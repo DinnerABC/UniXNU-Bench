@@ -2323,7 +2323,7 @@ export async function executeBenchmark(mode, opts) {
       plan.push({ cat: "extreme_gpu", key: "extreme_gpu_webgpu_tflops", zh: "显卡极限 · WebGPU 16MB 矩阵极限算力", en: "GPU Extreme · WebGPU 16MB Compute TFLOPS" });
     }
   }
-  if (mode === "npu") {
+  if (mode === "overall" || mode === "npu") {
     if (typeof navigator !== "undefined" && navigator.ml?.createContext) {
       plan.push({ cat: "npu", key: "npu_webnn_infer", zh: "NPU / ANE · WebNN 原生神经网络推理", en: "NPU / ANE · WebNN Native Inference" });
     }
