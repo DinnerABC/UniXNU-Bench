@@ -366,6 +366,49 @@ def parse_terminal_probe(raw_text: str) -> dict[str, Any]:
         if v in ("present", "missing"):
             shader_translation[k] = v
 
+    # Parse NPU / ANE hardware & framework probe across macOS/UniXNU, Android, Linux, Windows
+    npu_info: dict[str, Any] = {}
+    npu_raw = sec.get("NPU_INFO", "")
+    if npu_raw:
+        npu_fw: dict[str, str] = {}
+        npu_isa: list[str] = []
+        npu_nodes: list[str] = []
+        npu_devices: list[str] = []
+        ane_node = ""
+        ane_class = ""
+        for line in npu_raw.splitlines():
+            s = line.strip()
+            if not s or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            kl = k.strip().lower()
+            val = v.strip()
+            if not val:
+                continue
+            if kl in ("coreml", "appleneuralengine", "mpsgraph", "accelerate", "vision", "qnn_htp", "nnapi"):
+                npu_fw[kl] = val[:24]
+            elif kl == "ane_node":
+                ane_node = val[:24]
+            elif kl == "ane_class":
+                ane_class = val[:96]
+            elif kl == "ai_isa":
+                npu_isa = [x.strip() for x in val.split(",") if x.strip()][:12]
+            elif kl == "npu_node":
+                if val[:96] not in npu_nodes:
+                    npu_nodes.append(val[:96])
+            elif kl == "npu_device":
+                if val[:140] not in npu_devices:
+                    npu_devices.append(val[:140])
+        if npu_fw or ane_node or ane_class or npu_isa or npu_nodes or npu_devices:
+            npu_info = {
+                "frameworks": npu_fw,
+                "ane_node": ane_node,
+                "ane_class": ane_class,
+                "ai_isa": npu_isa,
+                "npu_nodes": npu_nodes[:8],
+                "npu_devices": npu_devices[:8],
+            }
+
     gpu_name = ""
     gpu_backend = "None"
     gpu_count = 1
@@ -491,6 +534,7 @@ def parse_terminal_probe(raw_text: str) -> dict[str, Any]:
         "io_providers": io_providers,
         "metal_info": metal_info,
         "shader_translation": shader_translation,
+        "npu_info": npu_info,
     }
 
     return {

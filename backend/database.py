@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS submissions (
     extreme_score INTEGER,
     cpu_extreme INTEGER,
     gpu_extreme INTEGER,
+    npu_score INTEGER,
     overall_score INTEGER,
     overall_compute INTEGER,
     has_gpu INTEGER NOT NULL DEFAULT 0,
@@ -189,6 +190,7 @@ SORT_COLUMNS = {
     "memory": "memory_score",
     "gpu": "gpu_score",
     "extreme": "extreme_score",
+    "npu": "npu_score",
     "newest": "created_at",
 }
 
@@ -332,9 +334,11 @@ class Database:
             _ensure_col("submissions", "extreme_score", "extreme_score INTEGER")
             _ensure_col("submissions", "cpu_extreme", "cpu_extreme INTEGER")
             _ensure_col("submissions", "gpu_extreme", "gpu_extreme INTEGER")
+            _ensure_col("submissions", "npu_score", "npu_score INTEGER")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sub_verified ON submissions(verified_hw)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sub_integrity ON submissions(integrity_status, is_superseded)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sub_extreme ON submissions(extreme_score DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_sub_npu ON submissions(npu_score DESC)")
             _ensure_col("sessions", "unixnu_repos_json", "unixnu_repos_json TEXT NOT NULL DEFAULT '[]'")
             _ensure_col("sessions", "account_created_at", "account_created_at TEXT NOT NULL DEFAULT ''")
             _ensure_col("probe_sessions", "session_hash", "session_hash TEXT NOT NULL DEFAULT ''")
@@ -904,6 +908,8 @@ class Database:
                 merged_caps["metal_info"] = p_hw["metal_info"]
             if p_hw.get("shader_translation"):
                 merged_caps["shader_translation"] = p_hw["shader_translation"]
+            if p_hw.get("npu_info"):
+                merged_caps["npu_info"] = p_hw["npu_info"]
             eff_hw = {
                 **eff_hw,
                 "arch": p_hw.get("arch") or eff_hw.get("arch", ""),
@@ -979,12 +985,13 @@ class Database:
             self.consume_probe_session(payload.probe_token.strip())
 
         # Server-side canonical score recomputation (ignores forged client score fields)
-        srv_1t, srv_nt, srv_mem, srv_gpu, srv_ex, srv_ex_cpu, srv_ex_gpu, subtests_dict = server_recompute_scores(
+        srv_1t, srv_nt, srv_mem, srv_gpu, srv_ex, srv_ex_cpu, srv_ex_gpu, srv_npu, subtests_dict = server_recompute_scores(
             client_cpu_single=payload.scores.cpu_single,
             client_cpu_multi=payload.scores.cpu_multi,
             client_memory=payload.scores.memory,
             client_gpu=payload.scores.gpu,
             client_extreme=payload.scores.extreme,
+            client_npu=payload.scores.npu,
             subtests=raw_subtests,
         )
 
@@ -1005,6 +1012,7 @@ class Database:
             cpu_multi=srv_nt,
             memory=srv_mem,
             gpu=srv_gpu or srv_ex_gpu,
+            npu=srv_npu,
             cpu_cores=int(eff_hw["cpu_cores"]),
             gpu_count=int(eff_hw.get("gpu_count") or 1),
             browser_cores=payload.hardware.browser_cores,
@@ -1050,7 +1058,7 @@ class Database:
                     soc_confidence, soc_method, isa_check,
                     cpu_cores, ram_mb, gpu_name, gpu_backend,
                     cpu_single, cpu_multi, memory_score, gpu_score,
-                    extreme_score, cpu_extreme, gpu_extreme,
+                    extreme_score, cpu_extreme, gpu_extreme, npu_score,
                     overall_score, overall_compute, has_gpu, adaptation_score, adaptation_json,
                     hardware_json, subtests_json, resolution_json, warnings_json,
                     verified_hw, probe_source,
@@ -1065,7 +1073,7 @@ class Database:
                     ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?, ?,
-                    ?, ?, ?,
+                    ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?,
@@ -1115,6 +1123,7 @@ class Database:
                     srv_ex,
                     srv_ex_cpu,
                     srv_ex_gpu,
+                    srv_npu,
                     computed.overall,
                     computed.overall_compute,
                     1 if computed.has_gpu else 0,
@@ -1309,6 +1318,7 @@ class Database:
                 "extreme": row["extreme_score"] if "extreme_score" in row.keys() else None,
                 "cpu_extreme": row["cpu_extreme"] if "cpu_extreme" in row.keys() else None,
                 "gpu_extreme": row["gpu_extreme"] if "gpu_extreme" in row.keys() else None,
+                "npu": row["npu_score"] if "npu_score" in row.keys() else None,
                 "has_gpu": bool(row["has_gpu"]),
             },
             "adaptation": {
@@ -1382,7 +1392,7 @@ class Database:
             "is_superseded = 0",
             "github_id NOT IN (SELECT github_id FROM banned_users)",
         ]
-        if category in ("overall", "cpu_single", "cpu_multi", "memory", "gpu", "extreme"):
+        if category in ("overall", "cpu_single", "cpu_multi", "memory", "gpu", "extreme", "npu"):
             base_where.append(f"{sort_col} IS NOT NULL")
 
         unixnu_expr = "(is_unixnu = 1 OR COALESCE(json_extract(resolution_json, '$.platform_type'), '') = 'unixnu')"
@@ -1473,6 +1483,7 @@ class Database:
                     "memory": max((int(r["memory_score"]) for r in filtered_rows if r["memory_score"] is not None), default=1),
                     "gpu": max((int(r["gpu_score"]) for r in filtered_rows if r["gpu_score"] is not None), default=1),
                     "extreme": max((int(r["extreme_score"]) for r in filtered_rows if r["extreme_score"] is not None), default=1),
+                    "npu": max((int(r["npu_score"]) for r in filtered_rows if r["npu_score"] is not None), default=1),
                 }
                 rows = filtered_rows[offset : offset + limit]
             else:
@@ -1495,7 +1506,8 @@ class Database:
                         MAX(cpu_multi) AS cpu_multi,
                         MAX(memory_score) AS memory,
                         MAX(gpu_score) AS gpu,
-                        MAX(extreme_score) AS extreme
+                        MAX(extreme_score) AS extreme,
+                        MAX(npu_score) AS npu
                     FROM submissions {where_sql}
                     """,
                     params,
@@ -1512,6 +1524,7 @@ class Database:
                     "memory": max_row["memory"] or 1,
                     "gpu": max_row["gpu"] or 1,
                     "extreme": max_row["extreme"] or 1,
+                    "npu": max_row["npu"] or 1,
                 }
                 rows = conn.execute(
                     f"SELECT * FROM submissions {where_sql} {order_sql} LIMIT ? OFFSET ?",
@@ -1568,6 +1581,7 @@ class Database:
                 ("cpu_multi", "cpu_multi", "WHERE cpu_multi IS NOT NULL"),
                 ("memory", "memory_score", "WHERE memory_score IS NOT NULL"),
                 ("gpu", "gpu_score", "WHERE gpu_score IS NOT NULL"),
+                ("npu", "npu_score", "WHERE npu_score IS NOT NULL"),
             ):
                 top = conn.execute(
                     f"SELECT * FROM submissions {extra} ORDER BY {col} DESC LIMIT 1"

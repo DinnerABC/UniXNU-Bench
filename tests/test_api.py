@@ -1067,3 +1067,97 @@ moltenvk=present
     assert st["opengl"] == "present"
     assert st["moltenvk"] == "present"
     assert st["metal_compiler"] == "missing"
+
+
+def test_npu_mode_probe_and_leaderboard(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _login_user(client, monkeypatch)
+    _clear_rate_limits(app_main.db)
+
+    # 1. Verify /probe.sh emits ===NPU_INFO=== and probe_parser parses ANE + AI ISA + NPU nodes
+    sh = client.get("/probe.sh")
+    assert sh.status_code == 200
+    assert "===NPU_INFO===" in sh.text
+    assert "AppleNeuralEngine.framework" in sh.text
+    assert "libQnnHtp.so" in sh.text
+
+    ps = client.post("/api/v1/probe/session").json()
+    raw_probe = """===ARCH===
+arm64
+===UNAME===
+Darwin mac.local 27.3.0 Darwin Kernel Version 27.3.0 RELEASE_ARM64_T6041 arm64
+===SW_VERS===
+ProductName:\tmacOS
+ProductVersion:\t27.3
+BuildVersion:\t26C50
+===SYSCTL===
+hw.physicalcpu: 12
+hw.logicalcpu: 12
+hw.memsize: 25769803776
+hw.pagesize: 16384
+machdep.cpu.brand_string: Apple M4 Max
+hw.model: Mac16,6
+===NPU_INFO===
+coreml=present
+mpsgraph=present
+accelerate=present
+vision=present
+appleneuralengine=present
+ane_node=present
+ane_class=AppleH11ANEInterface
+ai_isa=fp16,dotprod,i8mm,bf16,sme
+"""
+    rep = client.post(
+        f"/api/v1/probe/session/{ps['token']}/report",
+        content=raw_probe.encode("utf-8"),
+        headers={"Content-Type": "text/plain"},
+    )
+    assert rep.status_code == 200
+    sess = client.get(f"/api/v1/probe/session/{ps['token']}").json()
+    npu_info = sess["hardware"]["npu_info"]
+    assert npu_info["ane_node"] == "present"
+    assert npu_info["ane_class"] == "AppleH11ANEInterface"
+    assert npu_info["frameworks"]["coreml"] == "present"
+    assert "sme" in npu_info["ai_isa"]
+
+    # 2. Submit a valid npu mode run and confirm server recomputation + leaderboard category
+    start = client.post("/api/v1/bench/start", json={"mode": "npu"}).json()
+    ticket = start["ticket"]
+    _backdate_ticket(app_main.db, ticket, seconds_ago=20)
+    hb = client.post(
+        "/api/v1/bench/heartbeat",
+        json={"ticket": ticket, "stage": "npu", "step_key": "npu_webgpu_fp16_gemm"},
+    )
+    assert hb.status_code == 200
+
+    npu_subs = {
+        "npu_webgpu_fp16_gemm": {"score": 999999, "value": 4200.0, "unit": "GFLOPS (MTL FP16)"},
+        "npu_webgpu_int8_dp4a": {"score": 999999, "value": 6500.0, "unit": "GOPS (INT8 MAC)"},
+        "npu_cpu_int8_wasm": {"score": 999999, "value": 120.0, "unit": "GOPS (CPU INT8)"},
+    }
+    resp = client.post(
+        "/api/v1/submissions",
+        json={
+            "schema_version": "1.0",
+            "mode": "npu",
+            "client_version": "web-2.3",
+            "probe_token": ps["token"],
+            "bench_ticket": ticket,
+            "proof_hash": compute_bound_proof_hash(
+                compute_challenge_hash(start["nonce"], start["challenge_iters"]),
+                "npu",
+                npu_subs,
+            ),
+            "os": {"family": "macOS", "version": "27.3", "page_size_bytes": 16384},
+            "hardware": {"cpu_cores": 12, "ram_mb": 24576, "gpu_name": "Apple M4 Max", "gpu_backend": "WebGPU"},
+            "scores": {"npu": 999999, "subtests": npu_subs},
+        },
+    )
+    assert resp.status_code == 201
+    created = resp.json()
+    assert created["integrity_status"] == "ok"
+    assert created["scores"]["npu"] != 999999
+    assert created["hardware"]["capabilities"]["npu_info"]["ane_class"] == "AppleH11ANEInterface"
+
+    lb = client.get("/api/v1/leaderboard?category=npu&verified_only=false").json()
+    assert any(it["id"] == created["id"] for it in lb["items"])
+    assert lb["max_scores"]["npu"] >= created["scores"]["npu"]

@@ -1,4 +1,4 @@
-FRAMEWORKS = -framework Foundation -framework CoreFoundation -framework CoreImage -framework Metal -framework Accelerate -framework VideoToolbox -framework IOSurface
+FRAMEWORKS = -framework Foundation -framework CoreFoundation -framework CoreImage -framework Metal -framework MetalPerformanceShaders -framework Accelerate -framework VideoToolbox -framework IOSurface -weak_framework CoreML
 
 .PHONY: macos ios linux-check clean
 

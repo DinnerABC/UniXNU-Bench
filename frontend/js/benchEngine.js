@@ -1896,9 +1896,368 @@ async function computeSequentialProof(nonce, iters = 3000, signal) {
   return Array.from(hashBuf, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// ---- NPU / AI Compute Suite (WebNN ANE/NPU + WebGPU FP16/INT8/Attention + CPU INT8 baseline) ----
+async function npuBenchWebNN(durationMs, signal) {
+  if (typeof navigator === "undefined" || !navigator.ml?.createContext || typeof MLGraphBuilder === "undefined") {
+    return null;
+  }
+  let ctx = null;
+  let tag = "WebNN";
+  for (const deviceType of ["npu", "gpu"]) {
+    try {
+      ctx = await withTimeout(navigator.ml.createContext({ deviceType }), 2500, `WebNN ${deviceType}`);
+      if (ctx) {
+        tag = deviceType === "npu" ? "WebNN NPU" : "WebNN GPU";
+        break;
+      }
+    } catch {}
+  }
+  if (!ctx) return null;
+  try {
+    const N = 128;
+    const desc = { dataType: "float32", dimensions: [N, N] };
+    const builder = new MLGraphBuilder(ctx);
+    const a = builder.input("a", desc);
+    const b = builder.input("b", desc);
+    const mm = builder.matmul(a, b);
+    const y = builder.relu(mm);
+    const graph = await withTimeout(builder.build({ y }), 4000, "WebNN build");
+
+    const arrA = new Float32Array(N * N);
+    const arrB = new Float32Array(N * N);
+    const arrY = new Float32Array(N * N);
+    for (let i = 0; i < N * N; i++) {
+      arrA[i] = ((i % 29) + 1) * 0.01;
+      arrB[i] = ((i % 17) + 1) * 0.01;
+    }
+    const start = performance.now();
+    let runs = 0;
+    while (performance.now() - start < durationMs) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const out = await ctx.compute(graph, { a: arrA, b: arrB }, { y: arrY });
+      const resBuf = out?.outputs?.y || arrY;
+      if (!Number.isFinite(resBuf[0]) || resBuf[0] <= 0) return null;
+      runs++;
+    }
+    const sec = Math.max(0.05, (performance.now() - start) / 1000);
+    const gops = (runs * 2 * N * N * N / 1e9) / sec;
+    return {
+      score: clampScore(gops * 45),
+      value: Number(gops.toFixed(1)),
+      unit: `GOPS (${tag})`,
+    };
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    return null;
+  }
+}
+
+async function runVerifiedWebGpuNpuKernel({ wgsl, bindEntriesFn, groupsX, groupsY = 1, durationMs, signal, requireF16 = false, flopsPerDispatch, unitLabel, scoreMult }) {
+  let device = null, hitsBuf = null, hitsReadBuf = null, readbackBuf = null;
+  const extraBufs = [];
+  try {
+    if (!navigator.gpu?.requestAdapter) return null;
+    const adapter = await withTimeout(navigator.gpu.requestAdapter({ powerPreference: "high-performance" }), 4000, "WebGPU adapter");
+    if (!adapter) return null;
+    const useF16 = requireF16 && Boolean(adapter.features?.has("shader-f16"));
+    const reqFeatures = useF16 ? ["shader-f16"] : [];
+    device = await withTimeout(adapter.requestDevice(reqFeatures.length ? { requiredFeatures: reqFeatures } : undefined), 4000, "WebGPU device");
+
+    const src = typeof wgsl === "function" ? wgsl(useF16) : wgsl;
+    const unit = typeof unitLabel === "function" ? unitLabel(useF16) : unitLabel;
+    hitsBuf = device.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+    hitsReadBuf = device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    readbackBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    device.queue.writeBuffer(hitsBuf, 0, new Uint32Array([0]));
+
+    const built = bindEntriesFn(device, extraBufs, hitsBuf, useF16);
+    const pipeline = await withTimeout(
+      device.createComputePipelineAsync({ layout: "auto", compute: { module: device.createShaderModule({ code: src }), entryPoint: "main" } }),
+      5000,
+      "NPU pipeline"
+    );
+    const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: built.entries });
+    const { isMobile } = isMobileOrSafari();
+    const targetBurstMs = isMobile ? 48 : 88;
+    let dispatchesPerBurst = 2;
+    let totalDispatches = 0;
+    let verified = false;
+
+    const start = performance.now();
+    while (performance.now() - start < durationMs) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const b0 = performance.now();
+      const enc = device.createCommandEncoder();
+      for (let k = 0; k < dispatchesPerBurst; k++) {
+        const pass = enc.beginComputePass();
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bindGroup);
+        pass.dispatchWorkgroups(groupsX, groupsY);
+        pass.end();
+        totalDispatches++;
+      }
+      enc.copyBufferToBuffer(built.verifyBuf, 0, readbackBuf, 0, 16);
+      enc.copyBufferToBuffer(hitsBuf, 0, hitsReadBuf, 0, 4);
+      device.queue.submit([enc.finish()]);
+      const waits = [readbackBuf.mapAsync(GPUMapMode.READ), hitsReadBuf.mapAsync(GPUMapMode.READ)];
+      if (typeof device.queue.onSubmittedWorkDone === "function") waits.push(device.queue.onSubmittedWorkDone());
+      await withTimeout(Promise.all(waits), 6000, "NPU mapAsync");
+      const raw = new Float32Array(readbackBuf.getMappedRange(0, 16).slice(0));
+      const actualHits = new Uint32Array(hitsReadBuf.getMappedRange(0, 4))[0];
+      if (built.verifyFn(raw)) verified = true;
+      readbackBuf.unmap();
+      hitsReadBuf.unmap();
+      if (actualHits !== totalDispatches) return null;
+      const bMs = Math.max(0.5, performance.now() - b0);
+      dispatchesPerBurst = Math.max(1, Math.min(32, Math.round(dispatchesPerBurst * Math.max(0.5, Math.min(2.2, targetBurstMs / bMs)))));
+    }
+    const sec = Math.max(0.05, (performance.now() - start) / 1000);
+    if (!verified || totalDispatches <= 0) return null;
+    const gops = (totalDispatches * flopsPerDispatch / 1e9) / sec;
+    return {
+      score: clampScore(gops * scoreMult),
+      value: Number(gops.toFixed(1)),
+      unit,
+    };
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    return null;
+  } finally {
+    try { readbackBuf?.destroy(); } catch {}
+    try { hitsReadBuf?.destroy(); } catch {}
+    try { hitsBuf?.destroy(); } catch {}
+    extraBufs.forEach((b) => { try { b?.destroy(); } catch {} });
+    try { device?.destroy(); } catch {}
+  }
+}
+
+async function npuBenchWebGpuFp16Gemm(durationMs, signal) {
+  // Tiled 256x256 GEMM using workgroup shared memory; native f16 when shader-f16 is supported
+  const N = 256;
+  return runVerifiedWebGpuNpuKernel({
+    requireF16: true,
+    groupsX: N / 16,
+    groupsY: N / 16,
+    durationMs,
+    signal,
+    flopsPerDispatch: 2 * N * N * N,
+    scoreMult: 18,
+    unitLabel: (f16) => (f16 ? "GFLOPS (MTL FP16)" : "GFLOPS (WGSL FP32)"),
+    wgsl: (f16) => `
+      ${f16 ? "enable f16;\nalias scalar = f16;" : "alias scalar = f32;"}
+      @group(0) @binding(0) var<storage, read> matA: array<f32>;
+      @group(0) @binding(1) var<storage, read> matB: array<f32>;
+      @group(0) @binding(2) var<storage, read_write> matC: array<f32>;
+      @group(0) @binding(3) var<storage, read_write> hits: array<u32>;
+      var<workgroup> tileA: array<scalar, 256>;
+      var<workgroup> tileB: array<scalar, 256>;
+      @compute @workgroup_size(16, 16)
+      fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+        if (gid.x == 0u && gid.y == 0u) { hits[0] = hits[0] + 1u; }
+        let row = gid.y;
+        let col = gid.x;
+        var acc: scalar = scalar(0.0);
+        for (var t = 0u; t < ${N / 16}u; t = t + 1u) {
+          tileA[lid.y * 16u + lid.x] = scalar(matA[row * ${N}u + t * 16u + lid.x]);
+          tileB[lid.y * 16u + lid.x] = scalar(matB[(t * 16u + lid.y) * ${N}u + col]);
+          workgroupBarrier();
+          for (var k = 0u; k < 16u; k = k + 1u) {
+            acc = fma(tileA[lid.y * 16u + k], tileB[k * 16u + lid.x], acc);
+          }
+          workgroupBarrier();
+        }
+        matC[row * ${N}u + col] = f32(acc);
+      }
+    `,
+    bindEntriesFn: (device, extraBufs, hitsBuf) => {
+      const a = new Float32Array(N * N);
+      const b = new Float32Array(N * N);
+      for (let i = 0; i < N * N; i++) {
+        a[i] = 0.25 + (i % 13) * 0.01;
+        b[i] = 0.5 - (i % 11) * 0.01;
+      }
+      const bA = device.createBuffer({ size: a.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const bB = device.createBuffer({ size: b.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const bC = device.createBuffer({ size: a.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      device.queue.writeBuffer(bA, 0, a);
+      device.queue.writeBuffer(bB, 0, b);
+      extraBufs.push(bA, bB, bC);
+      return {
+        entries: [
+          { binding: 0, resource: { buffer: bA } },
+          { binding: 1, resource: { buffer: bB } },
+          { binding: 2, resource: { buffer: bC } },
+          { binding: 3, resource: { buffer: hitsBuf } },
+        ],
+        verifyBuf: bC,
+        verifyFn: (raw) => Number.isFinite(raw[0]) && raw[0] > 1.0,
+      };
+    },
+  });
+}
+
+async function npuBenchWebGpuInt8Dp4a(durationMs, signal) {
+  // Portable packed INT8 quantized neural MAC + ReLU (no non-standard extension dependency)
+  const COUNT = 262144;
+  const ITERS = 64;
+  return runVerifiedWebGpuNpuKernel({
+    groupsX: Math.ceil(COUNT / 64),
+    durationMs,
+    signal,
+    flopsPerDispatch: COUNT * ITERS * 32,
+    scoreMult: 14,
+    unitLabel: "GOPS (INT8 MAC)",
+    wgsl: `
+      @group(0) @binding(0) var<storage, read> weights: array<u32>;
+      @group(0) @binding(1) var<storage, read_write> outBuf: array<i32>;
+      @group(0) @binding(2) var<storage, read_write> hits: array<u32>;
+      fn dot4i(a: u32, b: u32) -> i32 {
+        let a0 = i32((a << 24u)) >> 24;
+        let a1 = i32((a << 16u)) >> 24;
+        let a2 = i32((a << 8u)) >> 24;
+        let a3 = i32(a) >> 24;
+        let b0 = i32((b << 24u)) >> 24;
+        let b1 = i32((b << 16u)) >> 24;
+        let b2 = i32((b << 8u)) >> 24;
+        let b3 = i32(b) >> 24;
+        return a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3;
+      }
+      @compute @workgroup_size(64)
+      fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+        let idx = gid.x;
+        if (idx >= ${COUNT}u) { return; }
+        if (idx == 0u) { hits[0] = hits[0] + 1u; }
+        var acc: i32 = 1;
+        let base = weights[idx & 1023u];
+        for (var i = 0u; i < ${ITERS}u; i = i + 1u) {
+          let w = weights[(idx + i * 7u) & 1023u];
+          acc = acc + dot4i(w, base ^ (i * 0x01030507u));
+          acc = acc + dot4i(w ^ 0x1317191bu, base);
+          acc = acc + dot4i(w, base + i);
+          acc = acc + dot4i(w + i, base ^ 0x07050301u);
+        }
+        outBuf[idx] = max(acc, 0);
+      }
+    `,
+    bindEntriesFn: (device, extraBufs, hitsBuf) => {
+      const wArr = new Uint32Array(1024);
+      for (let i = 0; i < 1024; i++) wArr[i] = ((i * 2654435761) >>> 0);
+      const bW = device.createBuffer({ size: wArr.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const bO = device.createBuffer({ size: COUNT * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      device.queue.writeBuffer(bW, 0, wArr);
+      extraBufs.push(bW, bO);
+      return {
+        entries: [
+          { binding: 0, resource: { buffer: bW } },
+          { binding: 1, resource: { buffer: bO } },
+          { binding: 2, resource: { buffer: hitsBuf } },
+        ],
+        verifyBuf: bO,
+        verifyFn: (raw) => {
+          const i32 = new Int32Array(raw.buffer);
+          return i32[0] !== 0 || i32[1] !== 0 || i32[2] !== 0;
+        },
+      };
+    },
+  });
+}
+
+async function npuBenchWebGpuAttention(durationMs, signal) {
+  // Transformer softmax + workgroup reduction + GELU activation kernel
+  const TOKENS = 131072;
+  const HEAD = 64;
+  return runVerifiedWebGpuNpuKernel({
+    groupsX: TOKENS / HEAD,
+    durationMs,
+    signal,
+    flopsPerDispatch: TOKENS * 48,
+    scoreMult: 35,
+    unitLabel: "GFLOPS (Attn/GELU)",
+    wgsl: `
+      @group(0) @binding(0) var<storage, read> qk: array<f32>;
+      @group(0) @binding(1) var<storage, read_write> outBuf: array<f32>;
+      @group(0) @binding(2) var<storage, read_write> hits: array<u32>;
+      var<workgroup> smem: array<f32, 64>;
+      fn gelu(x: f32) -> f32 {
+        let c = 0.79788456 * (x + 0.044715 * x * x * x);
+        return 0.5 * x * (1.0 + tanh(clamp(c, -8.0, 8.0)));
+      }
+      @compute @workgroup_size(64)
+      fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+        let idx = gid.x;
+        if (idx == 0u) { hits[0] = hits[0] + 1u; }
+        let x = qk[idx] * 0.125;
+        let e = exp(clamp(x, -6.0, 6.0));
+        smem[lid.x] = e;
+        workgroupBarrier();
+        for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
+          if (lid.x < stride) { smem[lid.x] = smem[lid.x] + smem[lid.x + stride]; }
+          workgroupBarrier();
+        }
+        let invSum = 1.0 / max(smem[0], 1e-5);
+        var v = e * invSum;
+        for (var r = 0u; r < 6u; r = r + 1u) {
+          v = gelu(v * 2.0 + x * 0.1);
+        }
+        outBuf[idx] = v;
+      }
+    `,
+    bindEntriesFn: (device, extraBufs, hitsBuf) => {
+      const qk = new Float32Array(TOKENS);
+      for (let i = 0; i < TOKENS; i++) qk[i] = ((i % 37) - 18) * 0.15;
+      const bQ = device.createBuffer({ size: qk.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const bO = device.createBuffer({ size: qk.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      device.queue.writeBuffer(bQ, 0, qk);
+      extraBufs.push(bQ, bO);
+      return {
+        entries: [
+          { binding: 0, resource: { buffer: bQ } },
+          { binding: 1, resource: { buffer: bO } },
+          { binding: 2, resource: { buffer: hitsBuf } },
+        ],
+        verifyBuf: bO,
+        verifyFn: (raw) => Number.isFinite(raw[0]) && Math.abs(raw[0]) > 1e-6,
+      };
+    },
+  });
+}
+
+async function npuBenchCpuInt8(durationMs, signal) {
+  // Honest CPU INT8 quantized GEMV baseline (always available even without WebNN/WebGPU)
+  const M = 256;
+  const K = 256;
+  const w = new Int8Array(M * K);
+  const x = new Int8Array(K);
+  const y = new Int32Array(M);
+  for (let i = 0; i < w.length; i++) w[i] = ((i * 31) % 127) - 63;
+  for (let i = 0; i < K; i++) x[i] = ((i * 17) % 127) - 63;
+  const start = performance.now();
+  let passes = 0;
+  while (performance.now() - start < durationMs) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    for (let r = 0; r < M; r++) {
+      let acc = 0;
+      const off = r * K;
+      for (let c = 0; c < K; c += 4) {
+        acc += w[off + c] * x[c] + w[off + c + 1] * x[c + 1] + w[off + c + 2] * x[c + 2] + w[off + c + 3] * x[c + 3];
+      }
+      y[r] = acc > 0 ? acc : 0;
+    }
+    passes++;
+    if ((passes & 31) === 0) await fastYield();
+  }
+  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  const gops = (passes * 2 * M * K / 1e9) / sec;
+  return {
+    score: clampScore(gops * 12),
+    value: Number(gops.toFixed(2)),
+    unit: "GOPS (CPU INT8)",
+  };
+}
+
 /**
  * Full Thorough Benchmark Execution
- * @param {string} mode - "overall" | "cpu_single" | "cpu_multi" | "memory" | "gpu"
+ * @param {string} mode - "overall" | "cpu_single" | "cpu_multi" | "memory" | "gpu" | "extreme" | "npu"
  * @param {object} opts - { cores, getGpuCanvas, onProgress, onStepDone, challenge, signal }
  */
 export async function executeBenchmark(mode, opts) {
@@ -1964,6 +2323,19 @@ export async function executeBenchmark(mode, opts) {
       plan.push({ cat: "extreme_gpu", key: "extreme_gpu_webgpu_tflops", zh: "显卡极限 · WebGPU 16MB 矩阵极限算力", en: "GPU Extreme · WebGPU 16MB Compute TFLOPS" });
     }
   }
+  if (mode === "npu") {
+    if (typeof navigator !== "undefined" && navigator.ml?.createContext) {
+      plan.push({ cat: "npu", key: "npu_webnn_infer", zh: "NPU / ANE · WebNN 原生神经网络推理", en: "NPU / ANE · WebNN Native Inference" });
+    }
+    if (hasWebGPU) {
+      plan.push(
+        { cat: "npu", key: "npu_webgpu_fp16_gemm", zh: "Metal / GPU AI · FP16 矩阵乘 (GEMM)", en: "Metal / GPU AI · FP16 Tiled GEMM" },
+        { cat: "npu", key: "npu_webgpu_int8_dp4a", zh: "Metal / GPU AI · INT8 量化推理 (DP4A)", en: "Metal / GPU AI · INT8 Quantized MAC" },
+        { cat: "npu", key: "npu_webgpu_attention", zh: "Metal / GPU AI · Attention Softmax + GELU", en: "Metal / GPU AI · Attention & GELU" },
+      );
+    }
+    plan.push({ cat: "npu", key: "npu_cpu_int8_wasm", zh: "CPU INT8 基线 · 量化矩阵推理", en: "CPU INT8 Baseline · Quantized GEMV" });
+  }
 
   const scores = {
     cpu_single: null,
@@ -1973,10 +2345,11 @@ export async function executeBenchmark(mode, opts) {
     extreme: null,
     cpu_extreme: null,
     gpu_extreme: null,
+    npu: null,
     overall: null,
     subtests: {},
   };
-  const bucket = { cpu_single: [], cpu_multi: [], memory: [], gpu: [], extreme_cpu: [], extreme_gpu: [] };
+  const bucket = { cpu_single: [], cpu_multi: [], memory: [], gpu: [], extreme_cpu: [], extreme_gpu: [], npu: [] };
   const completedFeed = [];
   const diagnostics = { cacheStaircase: null, thermalStabilityPct: null, schedulerBalancePct: null, sustainedWaves: [], workers };
 
@@ -2184,6 +2557,15 @@ export async function executeBenchmark(mode, opts) {
             else if (step.key === "extreme_gpu_vram_overdraw") metric = await gpuBenchExtremeVramOverdraw(activeGl, 6000, signal);
           }
         }
+      }
+
+      // ---- NPU / ANE & METAL AI COMPUTE MODE ----
+      else if (step.cat === "npu") {
+        if (step.key === "npu_webnn_infer") metric = await npuBenchWebNN(3000, signal);
+        else if (step.key === "npu_webgpu_fp16_gemm") metric = await npuBenchWebGpuFp16Gemm(3200, signal);
+        else if (step.key === "npu_webgpu_int8_dp4a") metric = await npuBenchWebGpuInt8Dp4a(3000, signal);
+        else if (step.key === "npu_webgpu_attention") metric = await npuBenchWebGpuAttention(3000, signal);
+        else if (step.key === "npu_cpu_int8_wasm") metric = await npuBenchCpuInt8(2400, signal);
       }
 
       if (metric) {

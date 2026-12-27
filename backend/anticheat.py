@@ -17,6 +17,7 @@ MIN_RUN_DURATION_SEC: dict[str, float] = {
     "memory": 14.0,
     "gpu": 11.0,
     "extreme": 30.0,
+    "npu": 10.0,
 }
 
 # Minimum progressive stage heartbeats expected before submission
@@ -27,6 +28,7 @@ MIN_HEARTBEATS: dict[str, int] = {
     "memory": 3,
     "gpu": 2,
     "extreme": 4,
+    "npu": 1,
 }
 
 # Sequential SHA-256 chain iterations (fast ~3ms in CPython, strictly sequential Proof-of-Execution in JS)
@@ -203,6 +205,24 @@ def recompute_subtest_score(key: str, value: float, fallback_score: int, unit: s
         return _clamp_score(v * 1800.0)
     if key == "extreme_gpu_webgpu_tflops":
         return _clamp_score(v * 10.0)
+    if key == "npu_webnn_infer":
+        return _clamp_score(v * 45.0)
+    if key == "npu_webgpu_fp16_gemm":
+        return _clamp_score(v * 18.0)
+    if key == "npu_webgpu_int8_dp4a":
+        return _clamp_score(v * 14.0)
+    if key == "npu_webgpu_attention":
+        return _clamp_score(v * 35.0)
+    if key == "npu_cpu_int8_wasm":
+        return _clamp_score(v * 12.0)
+    if key == "npu_metal_fp16":
+        return _clamp_score(v * 12.0)
+    if key == "npu_metal_mps":
+        return _clamp_score(v * 12.0)
+    if key == "npu_ane_coreml":
+        return _clamp_score(v * 20.0)
+    if key == "npu_bnns_cpu":
+        return _clamp_score(v * 16.0)
     return max(80, min(int(fallback_score), 100000))
 
 
@@ -229,6 +249,11 @@ EXTREME_CPU_KEYS = {
 EXTREME_GPU_KEYS = {
     "extreme_gpu_fp32_burn", "extreme_gpu_raymarch", "extreme_gpu_vram_overdraw", "extreme_gpu_webgpu_tflops",
 }
+NPU_KEYS = {
+    "npu_webnn_infer", "npu_webgpu_fp16_gemm", "npu_webgpu_int8_dp4a",
+    "npu_webgpu_attention", "npu_cpu_int8_wasm", "npu_metal_fp16",
+    "npu_metal_mps", "npu_ane_coreml", "npu_bnns_cpu",
+}
 
 
 def server_recompute_scores(
@@ -238,11 +263,12 @@ def server_recompute_scores(
     client_memory: int | None,
     client_gpu: int | None,
     client_extreme: int | None = None,
+    client_npu: int | None = None,
     subtests: dict[str, dict[str, Any]],
-) -> tuple[int | None, int | None, int | None, int | None, int | None, int | None, int | None, dict[str, dict[str, Any]]]:
+) -> tuple[int | None, int | None, int | None, int | None, int | None, int | None, int | None, int | None, dict[str, dict[str, Any]]]:
     """Recompute every subtest & category score server-side from raw measured values so forged client scores are ignored."""
     if not subtests:
-        return client_cpu_single, client_cpu_multi, client_memory, client_gpu, client_extreme, None, None, {}
+        return client_cpu_single, client_cpu_multi, client_memory, client_gpu, client_extreme, None, None, client_npu, {}
 
     rebuilt: dict[str, dict[str, Any]] = {}
     b_1t: list[int] = []
@@ -251,6 +277,7 @@ def server_recompute_scores(
     b_gpu: list[int] = []
     b_ex_cpu: list[int] = []
     b_ex_gpu: list[int] = []
+    b_npu: list[int] = []
 
     for k, item in subtests.items():
         val = float(item.get("value", 0))
@@ -270,6 +297,8 @@ def server_recompute_scores(
             b_ex_cpu.append(sc)
         elif k in EXTREME_GPU_KEYS:
             b_ex_gpu.append(sc)
+        elif k in NPU_KEYS:
+            b_npu.append(sc)
 
     ex_cpu = _geo_mean(b_ex_cpu) if b_ex_cpu else None
     ex_gpu = _geo_mean(b_ex_gpu) if b_ex_gpu else None
@@ -281,6 +310,8 @@ def server_recompute_scores(
     else:
         ex_total = client_extreme
 
+    npu_total = _geo_mean(b_npu) if b_npu else client_npu
+
     return (
         _geo_mean(b_1t) if b_1t else client_cpu_single,
         _geo_mean(b_nt) if b_nt else client_cpu_multi,
@@ -289,6 +320,7 @@ def server_recompute_scores(
         ex_total,
         ex_cpu,
         ex_gpu,
+        npu_total,
         rebuilt,
     )
 
@@ -305,6 +337,7 @@ def audit_submission_integrity(
     cpu_multi: int | None,
     memory: int | None,
     gpu: int | None,
+    npu: int | None = None,
     cpu_cores: int,
     gpu_count: int = 1,
     browser_cores: int | None,
@@ -347,6 +380,11 @@ def audit_submission_integrity(
         flags.append(f"GPU compute value exceeds realistic ceiling ({subtests['gpu_webgpu_compute'].get('value')} GFLOPS)")
     if "extreme_gpu_webgpu_tflops" in subtests and float(subtests["extreme_gpu_webgpu_tflops"].get("value", 0)) > 200000 * g_cnt:
         flags.append(f"Extreme GPU compute value exceeds realistic ceiling ({subtests['extreme_gpu_webgpu_tflops'].get('value')} GFLOPS)")
+    if npu and npu > 2000000 * g_cnt:
+        flags.append(f"NPU score exceeds physical ceiling ({npu})")
+    for npu_k in ("npu_webgpu_fp16_gemm", "npu_webgpu_int8_dp4a", "npu_webgpu_attention", "npu_webnn_infer", "npu_metal_fp16", "npu_metal_mps", "npu_ane_coreml"):
+        if npu_k in subtests and float(subtests[npu_k].get("value", 0)) > 500000 * g_cnt:
+            flags.append(f"NPU compute value exceeds realistic ceiling ({npu_k}={subtests[npu_k].get('value')})")
     if "mem_seq_read" in subtests and float(subtests["mem_seq_read"].get("value", 0)) > 3000:
         flags.append(f"Memory seq read exceeds physical bandwidth ceiling ({subtests['mem_seq_read'].get('value')} GB/s)")
 

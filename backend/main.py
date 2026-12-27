@@ -354,9 +354,9 @@ collect_report() {{
   echo "===SHADER_TRANSLATION==="
   for fw in OpenGL OpenCL CoreImage MetalPerformanceShaders VideoToolbox QuartzCore; do
     if [ -e "/System/Library/Frameworks/${{fw}}.framework" ]; then
-      printf '%s=present\n' "$fw"
+      printf '%s=present\\n' "$fw"
     else
-      printf '%s=missing\n' "$fw"
+      printf '%s=missing\\n' "$fw"
     fi
   done
   if command -v xcrun >/dev/null 2>&1 && xcrun -f metal >/dev/null 2>&1; then
@@ -368,6 +368,48 @@ collect_report() {{
     echo "moltenvk=present"
   else
     echo "moltenvk=missing"
+  fi
+
+  echo "===NPU_INFO==="
+  for fw in CoreML MetalPerformanceShadersGraph Accelerate Vision; do
+    if [ -e "/System/Library/Frameworks/${{fw}}.framework" ]; then
+      printf '%s=present\\n' "$(printf '%s' "$fw" | tr 'A-Z' 'a-z' | sed 's/metalperformanceshadersgraph/mpsgraph/')"
+    fi
+  done
+  if [ -e "/System/Library/PrivateFrameworks/AppleNeuralEngine.framework" ]; then
+    echo "appleneuralengine=present"
+  elif [ -d "/System/Library/Frameworks" ]; then
+    echo "appleneuralengine=missing"
+  fi
+  if command -v ioreg >/dev/null 2>&1; then
+    ANE_HIT="$(ioreg -l -w 0 2>/dev/null | grep -m 3 -iE 'AppleH11ANE|H11ANE|ANEInterface|neural-engine|ane-drv' || true)"
+    if [ -n "$ANE_HIT" ]; then
+      echo "ane_node=present"
+      ANE_CLS="$(printf '%s\\n' "$ANE_HIT" | grep -m 1 -oE 'Apple[A-Za-z0-9]*ANE[A-Za-z0-9]*' || true)"
+      if [ -n "$ANE_CLS" ]; then printf 'ane_class=%s\\n' "$ANE_CLS"; fi
+    else
+      echo "ane_node=missing"
+    fi
+  fi
+  if command -v sysctl >/dev/null 2>&1; then
+    AI_ISA=""
+    for flag in feat_fp16 feat_dotprod feat_i8mm feat_bf16 feat_sme feat_sme2; do
+      VAL="$(sysctl -n "hw.optional.arm.${{flag}}" 2>/dev/null || true)"
+      if [ "$VAL" = "1" ]; then
+        SHORT="$(printf '%s' "$flag" | sed 's/^feat_//')"
+        AI_ISA="${{AI_ISA:+${{AI_ISA}},}}${{SHORT}}"
+      fi
+    done
+    if [ -n "$AI_ISA" ]; then printf 'ai_isa=%s\\n' "$AI_ISA"; fi
+  fi
+  for devnode in /dev/cdsprpc-smd /dev/adsprpc-smd /dev/accel/accel* /dev/apex_*; do
+    if [ -e "$devnode" ]; then printf 'npu_node=%s\\n' "$devnode"; fi
+  done
+  if [ -e /vendor/lib64/libQnnHtp.so ] || [ -e /system/lib64/libQnnHtp.so ]; then
+    echo "qnn_htp=present"
+  fi
+  if [ -e /system/lib64/libneuralnetworks.so ] || [ -e /apex/com.android.neuralnetworks/lib64/libneuralnetworks.so ]; then
+    echo "nnapi=present"
   fi
 
   echo "===IOREG_CPU==="
@@ -486,6 +528,13 @@ $lines = @(
   "manufacturer=$($cs.Manufacturer)"
   "model=$($cs.Model)"
 )
+$npus = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='ComputeAccelerator'" | Select-Object -First 4)
+if ($npus.Count -gt 0) {{
+  $lines += "===NPU_INFO==="
+  foreach ($n in $npus) {{
+    if ($n.Name) {{ $lines += "npu_device=$($n.Name)" }}
+  }}
+}}
 $body = ($lines -join "`n")
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
 $reportUrl = "{base_url}/api/v1/probe/session/$Token/report"
@@ -725,7 +774,7 @@ def api_stats() -> dict[str, Any]:
 
 @app.get("/api/v1/leaderboard", tags=["leaderboard"])
 def api_leaderboard(
-    category: str = Query(default="overall", pattern="^(overall|cpu_single|cpu_multi|memory|gpu|extreme|newest)$"),
+    category: str = Query(default="overall", pattern="^(overall|cpu_single|cpu_multi|memory|gpu|extreme|npu|newest)$"),
     scope: str = Query(default="all", pattern="^(unixnu|desktop|all)$"),
     os_family: str | None = Query(default=None),
     soc: str | None = Query(default=None),

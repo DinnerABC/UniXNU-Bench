@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 OsFamily = Literal["macOS", "iPadOS", "iOS", "Android", "HarmonyOS", "Windows", "Linux", "Other"]
 GpuBackend = Literal["NativeMetal", "VulkanCompat", "WebGL2", "WebGPU", "CUDA", "MultiGPU-CUDA", "Software", "None"]
 ClusterRole = Literal["Prime", "P", "E"]
-RunMode = Literal["overall", "cpu_single", "cpu_multi", "memory", "gpu", "extreme"]
+RunMode = Literal["overall", "cpu_single", "cpu_multi", "memory", "gpu", "extreme", "npu"]
 
 
 class CpuCluster(BaseModel):
@@ -68,11 +68,12 @@ class BenchmarkScores(BaseModel):
     memory: int | None = Field(default=None, ge=50, le=5000000)
     gpu: int | None = Field(default=None, ge=50, le=50000000)
     extreme: int | None = Field(default=None, ge=50, le=50000000)
+    npu: int | None = Field(default=None, ge=50, le=50000000)
     subtests: dict[str, SubtestMetric] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def require_at_least_one_score(self) -> "BenchmarkScores":
-        if all(v is None for v in (self.cpu_single, self.cpu_multi, self.memory, self.gpu, self.extreme)):
+        if all(v is None for v in (self.cpu_single, self.cpu_multi, self.memory, self.gpu, self.extreme, self.npu)):
             raise ValueError("At least one benchmark score must be provided")
         return self
 

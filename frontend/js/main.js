@@ -23,6 +23,7 @@ const TEXT = {
     modeMulti: "多核",
     modeMemory: "内存",
     modeGpu: "GPU",
+    modeNpu: "NPU",
     modeExtremeCpu: "CPU 极限",
     modeExtremeGpu: "GPU 极限",
     startBtn: "开始测试",
@@ -43,6 +44,7 @@ const TEXT = {
       cpu_multi: "5 项多核与稳态测试 · 约 28 秒",
       memory: "7 项内存、缓存与 I/O 测试 · 约 22 秒",
       gpu: "6–7 项图形与算力测试 · 约 26 秒",
+      npu: "ANE / WebNN / Metal FP16 & INT8 AI · 约 15 秒",
     },
     allOs: "全部",
     searchPlaceholder: "搜索设备、SoC 或用户",
@@ -53,6 +55,7 @@ const TEXT = {
     colMulti: "多核",
     colMemory: "内存",
     colGpu: "GPU",
+    colNpu: "NPU",
     emptyTitle: "暂无记录",
     empty: "登录后运行测试即可提交首条成绩",
     footer: "开源跨平台硬件基准测试",
@@ -82,6 +85,7 @@ const TEXT = {
     modeMulti: "Multi",
     modeMemory: "Memory",
     modeGpu: "GPU",
+    modeNpu: "NPU",
     modeExtremeCpu: "CPU Extreme",
     modeExtremeGpu: "GPU Extreme",
     startBtn: "Start",
@@ -102,6 +106,7 @@ const TEXT = {
       cpu_multi: "5 multi-core & stability tests · ~28s",
       memory: "7 memory, cache & I/O tests · ~22s",
       gpu: "6–7 graphics & compute tests · ~26s",
+      npu: "ANE / WebNN / Metal FP16 & INT8 AI · ~15s",
     },
     allOs: "All",
     searchPlaceholder: "Search device, SoC, or user",
@@ -112,6 +117,7 @@ const TEXT = {
     colMulti: "Multi",
     colMemory: "Memory",
     colGpu: "GPU",
+    colNpu: "NPU",
     emptyTitle: "No runs yet",
     empty: "Sign in to submit the first run",
     footer: "Open-source cross-platform benchmark",
@@ -137,6 +143,7 @@ const MODES = [
   { id: "cpu_multi", key: "modeMulti", accent: "var(--accent-blue)", grad: "var(--accent)" },
   { id: "memory", key: "modeMemory", accent: "var(--ok-text)", grad: "var(--accent)" },
   { id: "gpu", key: "modeGpu", accent: "var(--accent-blue)", grad: "var(--accent)" },
+  { id: "npu", key: "modeNpu", accent: "var(--ok-text)", grad: "var(--accent)" },
 ];
 
 const SUBTEST_LABELS = {
@@ -173,6 +180,15 @@ const SUBTEST_LABELS = {
   extreme_gpu_raymarch: "GPU 极限 · 112 步光追",
   extreme_gpu_vram_overdraw: "GPU 极限 · 48 层显存带宽",
   extreme_gpu_webgpu_tflops: "GPU 极限 · WebGPU 16MB",
+  npu_webnn_infer: "NPU · WebNN 神经网络推理",
+  npu_webgpu_fp16_gemm: "AI · FP16 矩阵乘 (GEMM)",
+  npu_webgpu_int8_dp4a: "AI · INT8 量化推理 (MAC)",
+  npu_webgpu_attention: "AI · Attention Softmax + GELU",
+  npu_cpu_int8_wasm: "AI · CPU INT8 基线",
+  npu_metal_fp16: "Metal AI · FP16 算力",
+  npu_metal_mps: "MPS · FP16 矩阵乘",
+  npu_ane_coreml: "ANE · CoreML 推理",
+  npu_bnns_cpu: "AMX/CPU · Accelerate 矩阵",
   // Legacy demo keys
   cpu_int_single: "CPU Integer (1T)",
   cpu_fp_single: "CPU Float / Matrix (1T)",
@@ -327,7 +343,9 @@ function codecPill(name, status) {
 
 function renderMetalMatrixHtml(matrix, metalInfo, nativeFeatures, opts = {}) {
   const shaderTrans = opts.shaderTranslation || null;
-  if (!matrix && !metalInfo && !nativeFeatures && !shaderTrans) return "";
+  const npuInfo = opts.npuInfo || null;
+  const nativeNpu = opts.nativeNpuFeatures || null;
+  if (!matrix && !metalInfo && !nativeFeatures && !shaderTrans && !npuInfo && !nativeNpu) return "";
   const lang = opts.lang || state.lang;
   const isZh = lang === "zh";
   const showRerun = Boolean(opts.showRerun);
@@ -425,6 +443,76 @@ function renderMetalMatrixHtml(matrix, metalInfo, nativeFeatures, opts = {}) {
         <div class="metal-group-title">${isZh ? "原生 Metal.framework (MTLDevice)" : "Native Metal.framework (MTLDevice)"}</div>
         <div class="metal-feat-pills">${pills.join("")}</div>
       </div>`;
+  }
+  if (npuInfo && typeof npuInfo === "object") {
+    const fwLabels = {
+      coreml: "CoreML.fw",
+      appleneuralengine: "ANE.fw",
+      mpsgraph: "MPSGraph.fw",
+      accelerate: "Accelerate.fw",
+      vision: "Vision.fw",
+      qnn_htp: "QNN HTP",
+      nnapi: "NNAPI",
+    };
+    const npuPills = [];
+    if (npuInfo.ane_node) {
+      const ok = npuInfo.ane_node === "present";
+      npuPills.push(`<span class="metal-feat ${ok ? "is-pass" : "is-un"} mono">${ok ? "✓" : "—"} ${escapeHtml(npuInfo.ane_class || "ANE Node")}</span>`);
+    }
+    if (npuInfo.frameworks && typeof npuInfo.frameworks === "object") {
+      Object.entries(npuInfo.frameworks).forEach(([k, v]) => {
+        const ok = v === "present";
+        npuPills.push(`<span class="metal-feat ${ok ? "is-pass" : "is-un"} mono">${ok ? "✓" : "—"} ${escapeHtml(fwLabels[k] || k)}</span>`);
+      });
+    }
+    if (Array.isArray(npuInfo.ai_isa)) {
+      npuInfo.ai_isa.forEach((flag) => {
+        npuPills.push(`<span class="metal-feat is-pass mono">✓ ${escapeHtml(String(flag).toUpperCase())}</span>`);
+      });
+    }
+    if (Array.isArray(npuInfo.npu_nodes)) {
+      npuInfo.npu_nodes.forEach((n) => {
+        npuPills.push(`<span class="metal-feat is-pass mono">✓ ${escapeHtml(n)}</span>`);
+      });
+    }
+    if (Array.isArray(npuInfo.npu_devices)) {
+      npuInfo.npu_devices.forEach((d) => {
+        npuPills.push(`<span class="metal-feat is-pass mono">✓ ${escapeHtml(d)}</span>`);
+      });
+    }
+    if (npuPills.length) {
+      nativeInfoHtml += `
+        <div class="metal-native-block">
+          <div class="metal-group-title">${isZh ? "NPU / ANE 加速栈 (终端检测)" : "NPU / ANE Stack (Terminal Probe)"}</div>
+          <div class="metal-feat-pills">${npuPills.join("")}</div>
+        </div>`;
+    }
+  }
+  if (nativeNpu && typeof nativeNpu === "object" && Object.keys(nativeNpu).length) {
+    const npuFeatPills = [];
+    if ("simdgroup_matrix_ok" in nativeNpu) {
+      const ok = Boolean(nativeNpu.simdgroup_matrix_ok);
+      npuFeatPills.push(`<span class="metal-feat ${ok ? "is-pass" : "is-un"} mono">${ok ? "✓" : "—"} simdgroup_matrix</span>`);
+    }
+    if (Number(nativeNpu.metal_fp16_gflops) > 0) {
+      npuFeatPills.push(`<span class="metal-feat is-pass mono">MTL FP16 ${escapeHtml(nativeNpu.metal_fp16_gflops)} GF</span>`);
+    }
+    if (Number(nativeNpu.metal_mps_fp16_gflops) > 0) {
+      npuFeatPills.push(`<span class="metal-feat is-pass mono">MPS FP16 ${escapeHtml(nativeNpu.metal_mps_fp16_gflops)} GF</span>`);
+    }
+    if (Number(nativeNpu.bnns_cpu_gflops) > 0) {
+      npuFeatPills.push(`<span class="metal-feat is-neutral mono">AMX/CPU ${escapeHtml(nativeNpu.bnns_cpu_gflops)} GF</span>`);
+    }
+    if (nativeNpu.ane_presence?.ane_node) {
+      npuFeatPills.push(`<span class="metal-feat is-pass mono">✓ ${escapeHtml(nativeNpu.ane_presence.ane_class || "ANE")}</span>`);
+    }
+    if (npuFeatPills.length) {
+      nativeInfoHtml += `
+        <div class="metal-native-block">
+          <div class="metal-group-title">${isZh ? "原生 ANE / Metal AI (MTLDevice)" : "Native ANE / Metal AI (MTLDevice)"}</div>
+          <div class="metal-feat-pills">${npuFeatPills.join("")}</div>
+        </div>`;
+    }
   }
 
   let groupsHtml = "";
@@ -534,6 +622,8 @@ function renderHwDrawer(det) {
         showRerun: true,
         open: true,
         shaderTranslation: state.probe.session?.hardware?.shader_translation || c.shader_translation || null,
+        npuInfo: state.probe.session?.hardware?.npu_info || c.npu_info || null,
+        nativeNpuFeatures: c.nativeNpuFeatures || null,
       }
     )}
   `;
@@ -920,6 +1010,14 @@ function renderStudioBody() {
                 : "",
           },
         ].filter((c) => c.val !== null && c.val !== undefined)
+      : state.selectedMode === "npu"
+        ? [
+            { id: "npu_webnn_infer", label: "WebNN", val: sc.subtests?.npu_webnn_infer?.score, sub: sc.subtests?.npu_webnn_infer ? `${sc.subtests.npu_webnn_infer.value} ${sc.subtests.npu_webnn_infer.unit}` : "" },
+            { id: "npu_webgpu_fp16_gemm", label: "FP16 GEMM", val: sc.subtests?.npu_webgpu_fp16_gemm?.score, sub: sc.subtests?.npu_webgpu_fp16_gemm ? `${sc.subtests.npu_webgpu_fp16_gemm.value} ${sc.subtests.npu_webgpu_fp16_gemm.unit}` : "" },
+            { id: "npu_webgpu_int8_dp4a", label: "INT8 MAC", val: sc.subtests?.npu_webgpu_int8_dp4a?.score, sub: sc.subtests?.npu_webgpu_int8_dp4a ? `${sc.subtests.npu_webgpu_int8_dp4a.value} ${sc.subtests.npu_webgpu_int8_dp4a.unit}` : "" },
+            { id: "npu_webgpu_attention", label: "Attn / GELU", val: sc.subtests?.npu_webgpu_attention?.score, sub: sc.subtests?.npu_webgpu_attention ? `${sc.subtests.npu_webgpu_attention.value} ${sc.subtests.npu_webgpu_attention.unit}` : "" },
+            { id: "npu_cpu_int8_wasm", label: "CPU INT8", val: sc.subtests?.npu_cpu_int8_wasm?.score, sub: sc.subtests?.npu_cpu_int8_wasm ? `${sc.subtests.npu_cpu_int8_wasm.value} GOPS` : "" },
+          ].filter((c) => c.val !== null && c.val !== undefined)
       : [
           { id: "cpu_single", label: L("modeSingle"), val: sc.cpu_single },
           { id: "cpu_multi", label: L("modeMulti"), val: sc.cpu_multi, sub: multiSub },
@@ -963,6 +1061,8 @@ function renderStudioBody() {
             showRerun: false,
             open: Boolean(state.metalMatrix?.failed > 0),
             shaderTranslation: state.probe.session?.hardware?.shader_translation || state.detected?.capabilities?.shader_translation || null,
+            npuInfo: state.probe.session?.hardware?.npu_info || state.detected?.capabilities?.npu_info || null,
+            nativeNpuFeatures: state.detected?.capabilities?.nativeNpuFeatures || null,
           }
         )}
 
@@ -1433,6 +1533,7 @@ function renderLeaderboardRows() {
   const maxVal = Math.max(1, (data.max_scores && data.max_scores[metricKey]) || 1);
 
   const isExtremeBoard = metricKey === "extreme";
+  const isNpuBoard = metricKey === "npu";
   return `
     <table class="lb-table">
       <thead>
@@ -1443,7 +1544,9 @@ function renderLeaderboardRows() {
           ${
             isExtremeBoard
               ? `<th>${L("modeExtremeCpu")}</th><th>${L("modeExtremeGpu")}</th>`
-              : `<th>${L("colSingle")}</th><th>${L("colMulti")}</th><th>${L("colMemory")}</th><th>${L("colGpu")}</th>`
+              : isNpuBoard
+                ? `<th>${L("colGpu")}</th><th>${L("colMulti")}</th>`
+                : `<th>${L("colSingle")}</th><th>${L("colMulti")}</th><th>${L("colMemory")}</th><th>${L("colGpu")}</th>`
           }
         </tr>
       </thead>
@@ -1497,7 +1600,10 @@ function renderLeaderboardRows() {
                   isExtremeBoard
                     ? `<td class="score-mini num">${item.scores.cpu_extreme ? fmtNum(item.scores.cpu_extreme) : `<span class="score-na">—</span>`}</td>
                        <td class="score-mini num">${item.scores.gpu_extreme ? fmtNum(item.scores.gpu_extreme) : `<span class="score-na">—</span>`}</td>`
-                    : `<td class="score-mini num">${item.scores.cpu_single ? fmtNum(item.scores.cpu_single) : `<span class="score-na">—</span>`}</td>
+                    : isNpuBoard
+                      ? `<td class="score-mini num">${item.scores.gpu ? fmtNum(item.scores.gpu) : `<span class="score-na">—</span>`}</td>
+                         <td class="score-mini num">${item.scores.cpu_multi ? fmtNum(item.scores.cpu_multi) : `<span class="score-na">—</span>`}</td>`
+                      : `<td class="score-mini num">${item.scores.cpu_single ? fmtNum(item.scores.cpu_single) : `<span class="score-na">—</span>`}</td>
                        <td class="score-mini num">${item.scores.cpu_multi ? fmtNum(item.scores.cpu_multi) : `<span class="score-na">—</span>`}</td>
                        <td class="score-mini num">${item.scores.memory ? fmtNum(item.scores.memory) : `<span class="score-na">—</span>`}</td>
                        <td class="score-mini num">${item.scores.gpu ? fmtNum(item.scores.gpu) : `<span class="score-na">—</span>`}</td>`
@@ -2206,6 +2312,7 @@ async function publishResult() {
         memory: sc.memory,
         gpu: sc.gpu,
         extreme: sc.extreme,
+        npu: sc.npu,
         subtests: sc.subtests || {},
       },
     };
@@ -2375,7 +2482,12 @@ async function openRunModal(runId) {
                   <div class="result-mini-card"><div class="result-mini-k">${L("modeExtremeCpu")}</div><div class="result-mini-v num">${fmtNum(run.scores.cpu_extreme)}</div></div>
                   <div class="result-mini-card"><div class="result-mini-k">${L("modeExtremeGpu")}</div><div class="result-mini-v num">${fmtNum(run.scores.gpu_extreme)}</div></div>
                 `
-                : `
+                : run.mode === "npu" || (!run.scores.overall && run.scores.npu)
+                  ? `
+                    <div class="result-mini-card"><div class="result-mini-k">${L("modeNpu")}</div><div class="result-mini-v num">${fmtNum(run.scores.npu)}</div></div>
+                    ${run.scores.gpu ? `<div class="result-mini-card"><div class="result-mini-k">${L("modeGpu")}</div><div class="result-mini-v num">${fmtNum(run.scores.gpu)}</div></div>` : ""}
+                  `
+                  : `
                   <div class="result-mini-card"><div class="result-mini-k">${L("modeOverall")}</div><div class="result-mini-v num">${fmtNum(run.scores.overall)}</div></div>
                   <div class="result-mini-card"><div class="result-mini-k">${L("modeSingle")}</div><div class="result-mini-v num">${fmtNum(run.scores.cpu_single)}</div></div>
                   <div class="result-mini-card"><div class="result-mini-k">${L("modeMulti")}</div><div class="result-mini-v num">${fmtNum(run.scores.cpu_multi)}</div></div>
@@ -2388,8 +2500,8 @@ async function openRunModal(runId) {
           <div style="margin-bottom:16px">${renderAdaptationGrid(run.adaptation)}</div>
 
           ${
-            caps.metalMatrix || caps.metal_info || caps.nativeMetalFeatures || caps.shader_translation
-              ? `<div style="margin-bottom:16px">${renderMetalMatrixHtml(caps.metalMatrix || null, caps.metal_info || null, caps.nativeMetalFeatures || null, { lang: state.lang, showRerun: false, open: true, shaderTranslation: caps.shader_translation || null })}</div>`
+            caps.metalMatrix || caps.metal_info || caps.nativeMetalFeatures || caps.shader_translation || caps.npu_info || caps.nativeNpuFeatures
+              ? `<div style="margin-bottom:16px">${renderMetalMatrixHtml(caps.metalMatrix || null, caps.metal_info || null, caps.nativeMetalFeatures || null, { lang: state.lang, showRerun: false, open: true, shaderTranslation: caps.shader_translation || null, npuInfo: caps.npu_info || null, nativeNpuFeatures: caps.nativeNpuFeatures || null })}</div>`
               : ""
           }
 
