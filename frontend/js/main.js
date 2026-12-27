@@ -2233,12 +2233,16 @@ async function publishResult() {
       stopProbePolling();
       state.probe = { status: "idle", token: "", command: "", command_win: "", shellMode: "auto", expires_at: "", session: null };
     }
+    const flaggedToast = () =>
+      state.lang === "zh"
+        ? "异常数值，未计入榜单"
+        : "Anomaly detected — not counted on leaderboard";
     if (wasUnixnuScope && isDesktopRun) {
       state.boardScope = "unixnu";
       await triggerDesktopCrabEaster(created, {
         afterExplode: () => {
           if (created.integrity_status === "flagged") {
-            showToast(state.lang === "zh" ? "已记录，待审核" : "Submitted for review");
+            showToast(flaggedToast());
           }
         },
       });
@@ -2246,7 +2250,7 @@ async function publishResult() {
       return;
     }
     if (created.integrity_status === "flagged") {
-      showToast(state.lang === "zh" ? "已记录，待审核" : "Submitted for review");
+      showToast(flaggedToast());
     } else {
       showToast(L("published"));
     }
@@ -2347,6 +2351,21 @@ async function openRunModal(runId) {
             </div>
             <button type="button" class="modal-close" id="modal-close-btn" aria-label="Close">×</button>
           </div>
+
+          ${
+            run.integrity_status === "flagged"
+              ? `
+                <div class="anomaly-banner">
+                  <div class="anomaly-banner-title">${escapeHtml(state.lang === "zh" ? "异常数值，未计入榜单" : "Anomaly Detected — Not Counted")}</div>
+                  <div class="anomaly-banner-desc">${escapeHtml(state.lang === "zh" ? "自动风控检测到异常跑分数值（可能由驱动计时或管线异常引起），本次结果仅作留档，不计入排行榜。" : "Automated checks flagged an abnormal metric (often caused by driver timing or pipeline bugs). This record is archived and excluded from the leaderboard.")}</div>
+                  ${
+                    Array.isArray(run.integrity_flags) && run.integrity_flags.length
+                      ? `<ul class="anomaly-banner-flags mono">${run.integrity_flags.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>`
+                      : ""
+                  }
+                </div>`
+              : ""
+          }
 
           <div class="result-mini-grid" style="margin-bottom:16px">
             ${

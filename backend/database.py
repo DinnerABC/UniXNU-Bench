@@ -1352,6 +1352,11 @@ class Database:
         summary["subtests"] = json.loads(row["subtests_json"])
         summary["resolution"] = json.loads(row["resolution_json"])
         summary["warnings"] = json.loads(row["warnings_json"])
+        summary["integrity_flags"] = (
+            json.loads(row["integrity_flags_json"] or "[]")
+            if "integrity_flags_json" in row.keys()
+            else []
+        )
         summary["percentiles"] = percentiles
         return summary
 

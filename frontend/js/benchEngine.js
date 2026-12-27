@@ -1156,7 +1156,7 @@ async function gpuBenchTextureFill(gl, durationMs, signal) {
 }
 
 async function gpuBenchWebGPUCompute(durationMs, signal, extreme = false) {
-  let device = null, storageBuf = null, readbackBuf = null;
+  let device = null, storageBuf = null, readbackBuf = null, hitsBuf = null, hitsReadBuf = null;
   try {
     if (!navigator.gpu?.requestAdapter) return null;
     const adapter = await withTimeout(
@@ -1170,17 +1170,21 @@ async function gpuBenchWebGPUCompute(durationMs, signal, extreme = false) {
     const { isMobile } = isMobileOrSafari();
     const COUNT = extreme ? (isMobile ? 1048576 : 4194304) : (isMobile ? 262144 : 1048576);
     const ITERS = extreme ? 256 : 128;
+    const HALF_ITERS = (ITERS - 1) * 0.5;
     const wgsl = `
       @group(0) @binding(0) var<storage, read_write> data: array<vec4<f32>>;
+      @group(0) @binding(1) var<storage, read_write> hits: array<u32>;
       @compute @workgroup_size(64)
       fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let idx = id.x;
         if (idx >= ${COUNT / 4}u) { return; }
+        if (idx == 0u) { hits[0] = hits[0] + 1u; }
         var v = data[idx];
         let a = vec4<f32>(1.000123, 0.999871, 1.000231, 0.999743);
         let b = vec4<f32>(0.00031, -0.00029, 0.00017, -0.00019);
         for (var i = 0u; i < ${ITERS}u; i = i + 1u) {
-          v = fma(v, a, b);
+          let fi = (f32(i) - ${HALF_ITERS.toFixed(1)}) * 0.000001;
+          v = fma(v, a + vec4<f32>(fi), b);
           v = fma(v, vec4<f32>(0.99991), vec4<f32>(0.00011));
         }
         data[idx] = v;
@@ -1194,10 +1198,19 @@ async function gpuBenchWebGPUCompute(durationMs, signal, extreme = false) {
       size: 64,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
+    hitsBuf = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
+    hitsReadBuf = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
     const init = new Float32Array(COUNT);
     for (let i = 0; i < COUNT; i += 17) init[i] = 1.0 + (i % 97) * 0.01;
     init[0] = 1.25;
     device.queue.writeBuffer(storageBuf, 0, init);
+    device.queue.writeBuffer(hitsBuf, 0, new Uint32Array([0]));
 
     const pipeline = device.createComputePipeline({
       layout: "auto",
@@ -1205,12 +1218,15 @@ async function gpuBenchWebGPUCompute(durationMs, signal, extreme = false) {
     });
     const bindGroup = device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: { buffer: storageBuf } }],
+      entries: [
+        { binding: 0, resource: { buffer: storageBuf } },
+        { binding: 1, resource: { buffer: hitsBuf } },
+      ],
     });
 
     const groups = Math.ceil((COUNT / 4) / 64);
-    const targetBurstMs = isMobile ? 55 : 95;
-    let dispatchesPerBurst = extreme ? 16 : 8;
+    const targetBurstMs = isMobile ? 48 : 88;
+    let dispatchesPerBurst = extreme ? 8 : 4;
     let totalDispatches = 0;
     let verifiedCompute = false;
 
@@ -1219,24 +1235,39 @@ async function gpuBenchWebGPUCompute(durationMs, signal, extreme = false) {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const b0 = performance.now();
       const enc = device.createCommandEncoder();
-      const pass = enc.beginComputePass();
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, bindGroup);
+      // Separate compute passes enforce write-read ordering barriers so drivers cannot coalesce or skip dispatches.
       for (let k = 0; k < dispatchesPerBurst; k++) {
+        const pass = enc.beginComputePass();
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bindGroup);
         pass.dispatchWorkgroups(groups);
+        pass.end();
         totalDispatches++;
       }
-      pass.end();
       enc.copyBufferToBuffer(storageBuf, 0, readbackBuf, 0, 64);
+      enc.copyBufferToBuffer(hitsBuf, 0, hitsReadBuf, 0, 4);
       device.queue.submit([enc.finish()]);
-      await withTimeout(readbackBuf.mapAsync(GPUMapMode.READ), 6000, "WebGPU mapAsync");
+      const waits = [
+        readbackBuf.mapAsync(GPUMapMode.READ),
+        hitsReadBuf.mapAsync(GPUMapMode.READ),
+      ];
+      if (typeof device.queue.onSubmittedWorkDone === "function") {
+        waits.push(device.queue.onSubmittedWorkDone());
+      }
+      await withTimeout(Promise.all(waits), 6000, "WebGPU mapAsync");
       const sample = new Float32Array(readbackBuf.getMappedRange(0, 64));
+      const actualHits = new Uint32Array(hitsReadBuf.getMappedRange(0, 4))[0];
       if (Number.isFinite(sample[0]) && Math.abs(sample[0] - init[0]) > 1e-4) {
         verifiedCompute = true;
       }
       readbackBuf.unmap();
+      hitsReadBuf.unmap();
+      // Reject elided/skipped dispatches rather than publishing bogus multi-EFLOPS values.
+      if (actualHits !== totalDispatches) {
+        return null;
+      }
       const bMs = Math.max(0.5, performance.now() - b0);
-      dispatchesPerBurst = Math.max(2, Math.min(512, Math.round(dispatchesPerBurst * Math.max(0.5, Math.min(2.2, targetBurstMs / bMs)))));
+      dispatchesPerBurst = Math.max(2, Math.min(64, Math.round(dispatchesPerBurst * Math.max(0.5, Math.min(2.2, targetBurstMs / bMs)))));
     }
     const sec = Math.max(0.05, (performance.now() - start) / 1000);
     // COUNT floats * ITERS * 4 flops (2 FMAs) per dispatch
@@ -1252,6 +1283,8 @@ async function gpuBenchWebGPUCompute(durationMs, signal, extreme = false) {
     if (err?.name === "AbortError") throw err;
     return null;
   } finally {
+    try { hitsReadBuf?.destroy(); } catch {}
+    try { hitsBuf?.destroy(); } catch {}
     try { readbackBuf?.destroy(); } catch {}
     try { storageBuf?.destroy(); } catch {}
     try { device?.destroy(); } catch {}

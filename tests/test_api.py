@@ -387,6 +387,10 @@ hw.optional.arm.FEAT_SHA3: 1
     assert flagged_resp.status_code == 201
     flagged_run = flagged_resp.json()
     assert flagged_run["integrity_status"] == "flagged"
+    assert isinstance(flagged_run.get("integrity_flags"), list) and len(flagged_run["integrity_flags"]) >= 1
+    flagged_detail = client.get(f"/api/v1/submissions/{flagged_run['id']}").json()
+    assert flagged_detail["integrity_status"] == "flagged"
+    assert flagged_detail["integrity_flags"] == flagged_run["integrity_flags"]
 
     # Flagged run does NOT appear on public leaderboard
     lb_all = client.get("/api/v1/leaderboard?verified_only=false").json()
