@@ -2849,7 +2849,7 @@ async function openRunModal(runId) {
             </div>
             <div>
               <div class="field-label">${L("modalSubtests")} (${subtests.length})</div>
-              <div style="max-height:260px;overflow-y:auto;padding-right:4px">
+              <div style="max-height:260px;overflow-y:auto;overflow-x:hidden;padding-right:4px">
                 ${
                   subtests.length
                     ? subtests
