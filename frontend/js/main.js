@@ -346,6 +346,26 @@ const REFERENCE_BASELINES = {
   },
 };
 
+function subtestGroupKey(k) {
+  if (k.startsWith("cpu_multi_")) return "cpu_multi";
+  if (k.startsWith("cpu_")) return "cpu_single";
+  if (k.startsWith("mem_")) return "memory";
+  if (k.startsWith("gpu_")) return "gpu";
+  if (k.startsWith("npu_")) return "npu";
+  if (k.startsWith("extreme_cpu")) return "ex_cpu";
+  if (k.startsWith("extreme_gpu")) return "ex_gpu";
+  return "sys";
+}
+
+function computeSubtestGroupMax(entries) {
+  const m = {};
+  for (const [k, v] of entries) {
+    const g = subtestGroupKey(k);
+    m[g] = Math.max(m[g] || 1, v?.score || 0);
+  }
+  return m;
+}
+
 function deltaBadgeHtml(curVal, baseVal) {
   if (!curVal || !baseVal || baseVal <= 0) return "";
   const pct = ((curVal - baseVal) / baseVal) * 100;
@@ -1206,7 +1226,7 @@ function renderStudioBody() {
     const primaryMode = MODES.find((m) => m.id === state.selectedMode) || MODES[0];
     const primaryVal = state.selectedMode === "overall" ? sc.overall : sc[state.selectedMode];
     const subEntries = Object.entries(sc.subtests || {});
-    const maxSub = Math.max(1, ...subEntries.map(([, v]) => v.score || 0));
+    const subGroupMax = computeSubtestGroupMax(subEntries);
 
     const smpRatioLive = sc.cpu_single && sc.cpu_multi ? (sc.cpu_multi / sc.cpu_single).toFixed(2) : "";
     const multiSub = [
@@ -1347,9 +1367,10 @@ function renderStudioBody() {
           <div style="margin-top:10px">
             ${subEntries
               .map(([k, v]) => {
-                const pct = Math.max(8, Math.round((v.score / maxSub) * 100));
+                const gMax = subGroupMax[subtestGroupKey(k)] || 1;
+                const pct = Math.max(10, Math.round((v.score / gMax) * 100));
                 return `
-                  <div class="subtest-row" style="grid-template-columns:215px 1fr 145px 68px">
+                  <div class="subtest-row" style="grid-template-columns:215px 1fr 145px auto">
                     <span style="color:var(--text-secondary)">${escapeHtml(SUBTEST_LABELS[k] || k)}</span>
                     <div class="score-track"><div class="score-fill" style="width:${pct}%"></div></div>
                     <span class="subtest-raw mono num" style="text-align:right;color:var(--text-muted);white-space:nowrap">${escapeHtml(v.value)} ${escapeHtml(v.unit)}</span>
@@ -2673,22 +2694,20 @@ async function openRunModal(runId) {
     const cmp = state.compareRun && state.compareRun.id !== run.id ? state.compareRun : null;
     const isPinnedSelf = Boolean(state.compareRun && state.compareRun.id === run.id);
     const hasNpuAxis = Boolean(run.scores?.npu || cmp?.scores?.npu);
-    const peaks = {
-      overall: Math.max(1, stats.champions?.overall?.scores?.overall || 0, run.scores.overall || 0, cmp?.scores?.overall || 0),
-      cpu_single: Math.max(1, stats.champions?.cpu_single?.scores?.cpu_single || 0, run.scores.cpu_single || 0, cmp?.scores?.cpu_single || 0),
-      cpu_multi: Math.max(1, stats.champions?.cpu_multi?.scores?.cpu_multi || 0, run.scores.cpu_multi || 0, cmp?.scores?.cpu_multi || 0),
-      memory: Math.max(1, stats.champions?.memory?.scores?.memory || 0, run.scores.memory || 0, cmp?.scores?.memory || 0),
-      gpu: Math.max(1, stats.champions?.gpu?.scores?.gpu || 0, run.scores.gpu || 0, cmp?.scores?.gpu || 0),
-      npu: Math.max(1, stats.champions?.npu?.scores?.npu || 0, state.boardData?.max_scores?.npu || 0, run.scores.npu || 0, cmp?.scores?.npu || 0),
+    const scopeMax = state.boardData?.max_scores || {};
+    const axisKeys = ["overall", "cpu_single", "cpu_multi", "memory", "gpu", ...(hasNpuAxis ? ["npu"] : [])];
+    const normAxis = (val, key) => {
+      const v = Math.max(0, Number(val || 0));
+      if (cmp) {
+        // Head-to-head comparison: scale directly to the pair's leader (at 92% ring) so relative shape is crystal clear
+        const pairMax = Math.max(1, Number(run.scores?.[key] || 0), Number(cmp.scores?.[key] || 0));
+        return Math.min(1, (v / pairMax) * 0.92);
+      }
+      // Single-run view: normalize to active scope max (not cross-scope 4x-GPU server outliers) with perceptual gamma
+      const refMax = Math.max(1, Number(scopeMax[key] || 0), v, Number(stats.champions?.[key]?.scores?.[key] || 1) * 0.15);
+      return Math.min(1, Math.pow(v / refMax, 0.72));
     };
-    const radarVals = [
-      (run.scores.overall || 0) / peaks.overall,
-      (run.scores.cpu_single || 0) / peaks.cpu_single,
-      (run.scores.cpu_multi || 0) / peaks.cpu_multi,
-      (run.scores.memory || 0) / peaks.memory,
-      (run.scores.gpu || 0) / peaks.gpu,
-      ...(hasNpuAxis ? [(run.scores.npu || 0) / peaks.npu] : []),
-    ];
+    const radarVals = axisKeys.map((k) => normAxis(run.scores?.[k], k));
     const radarLabels = [
       L("modeOverall"),
       L("colSingle"),
@@ -2704,21 +2723,14 @@ async function openRunModal(runId) {
     if (cmp) {
       radarSeries.push({
         label: cmp.label,
-        values: [
-          (cmp.scores.overall || 0) / peaks.overall,
-          (cmp.scores.cpu_single || 0) / peaks.cpu_single,
-          (cmp.scores.cpu_multi || 0) / peaks.cpu_multi,
-          (cmp.scores.memory || 0) / peaks.memory,
-          (cmp.scores.gpu || 0) / peaks.gpu,
-          ...(hasNpuAxis ? [(cmp.scores.npu || 0) / peaks.npu] : []),
-        ],
+        values: axisKeys.map((k) => normAxis(cmp.scores?.[k], k)),
       });
     }
     const smpRatio = run.scores?.cpu_single && run.scores?.cpu_multi
       ? (run.scores.cpu_multi / run.scores.cpu_single).toFixed(2)
       : "";
     const subtests = Object.entries(run.subtests || {});
-    const maxSub = Math.max(1, ...subtests.map(([, v]) => v.score || 0));
+    const subGroupMax = computeSubtestGroupMax(subtests);
     const compatList = run.hardware?.dt_compatible || [];
     const spoofed = run.resolution?.spoofed_apple_board || "";
     const caps = run.hardware?.capabilities || {};
@@ -2842,14 +2854,15 @@ async function openRunModal(runId) {
                   subtests.length
                     ? subtests
                         .map(([k, v]) => {
-                          const pct = Math.max(8, Math.round((v.score / maxSub) * 100));
+                          const gMax = subGroupMax[subtestGroupKey(k)] || 1;
+                          const pct = Math.max(10, Math.round((v.score / gMax) * 100));
                           const cmpSub = cmp?.subtests?.[k]?.score;
                           return `
                             <div class="subtest-row">
                               <span style="color:var(--text-secondary)">${escapeHtml(SUBTEST_LABELS[k] || k)}</span>
                               <div class="score-track"><div class="score-fill" style="width:${pct}%"></div></div>
-                              <span class="subtest-raw mono num" style="text-align:right;color:var(--text-muted)">${escapeHtml(v.value)} ${escapeHtml(v.unit)}</span>
-                              <strong class="num" style="text-align:right">${fmtNum(v.score)}${cmpSub ? ` ${deltaBadgeHtml(v.score, cmpSub)}` : ""}</strong>
+                              <span class="subtest-raw mono num" style="text-align:right;color:var(--text-muted);white-space:nowrap">${escapeHtml(v.value)} ${escapeHtml(v.unit)}</span>
+                              <strong class="num" style="text-align:right;white-space:nowrap">${fmtNum(v.score)}${cmpSub ? ` ${deltaBadgeHtml(v.score, cmpSub)}` : ""}</strong>
                             </div>`;
                         })
                         .join("")
