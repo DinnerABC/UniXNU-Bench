@@ -1324,6 +1324,10 @@ def test_probe_virtio_ane_detection(tmp_path) -> None:
             '+-o AppleARMPlatform  <class AppleARMPlatform>',
             {"ane_node": "missing"},
         ),
+        (
+            '  |   "IOKitDiagnostics" = {"Classes"={"AppleVirtIONeuralEngineDevice"=0,"BaldurCdsp"=0}}',
+            {"ane_node": "missing"},
+        ),
     ]
 
     for registry, expected in cases:
