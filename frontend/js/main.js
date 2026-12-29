@@ -2844,11 +2844,51 @@ async function boot() {
   // Never auto-restore terminal probe across page opens/browsers (prevents cross-browser smurfing)
   render();
   refreshMetalProbe(false);
+  showDomainMigrationModal();
   if (triggerCrabPreview) {
     setTimeout(() => {
       triggerDesktopCrabEaster(null, { force: true });
     }, 500);
   }
+}
+
+const NEW_SITE_ORIGIN = "https://unixnu-bench.com";
+
+function isLegacyDomain() {
+  const host = (window.location.hostname || "").toLowerCase();
+  return host === "ruanyoutech.com" || host === "www.ruanyoutech.com";
+}
+
+function showDomainMigrationModal() {
+  if (!isLegacyDomain()) return;
+  if (sessionStorage.getItem("uxb_migration_dismissed") === "1") return;
+  if (document.getElementById("domain-migration-modal")) return;
+  const targetPath = window.location.pathname.replace(/^\/test(?=\/|$)/, "") || "/";
+  const targetUrl = `${NEW_SITE_ORIGIN}${targetPath}${window.location.search}${window.location.hash}`;
+  const isZh = state.lang === "zh";
+  const wrap = document.createElement("div");
+  wrap.id = "domain-migration-modal";
+  wrap.className = "modal-backdrop migration-backdrop";
+  wrap.innerHTML = `
+    <div class="modal-panel migration-panel" role="dialog" aria-modal="true">
+      <div class="migration-badge">${isZh ? "域名变更提示" : "Domain Moved"}</div>
+      <h2 class="migration-title">${isZh ? "UniXNU Bench 已启用新域名" : "UniXNU Bench has moved"}</h2>
+      <p class="migration-desc">${
+        isZh
+          ? `原地址 <code>ruanyoutech.com/test</code> 仅保留过渡期使用，以后请改用新域名 <strong class="mono">unixnu-bench.com</strong> 访问并收藏。`
+          : `The old <code>ruanyoutech.com/test</code> URL is temporary during the transition. Please use and bookmark <strong class="mono">unixnu-bench.com</strong> going forward.`
+      }</p>
+      <div class="migration-url mono">https://unixnu-bench.com${escapeHtml(targetPath === "/" ? "/" : targetPath)}</div>
+      <div class="migration-actions">
+        <a href="${escapeHtml(targetUrl)}" class="btn btn-primary" id="btn-go-new-domain">${isZh ? "确定，跳转到新域名" : "Go to unixnu-bench.com"}</a>
+        <button type="button" class="btn btn-ghost" id="btn-stay-old-domain">${isZh ? "暂留此页" : "Stay here"}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+  wrap.querySelector("#btn-stay-old-domain")?.addEventListener("click", () => {
+    sessionStorage.setItem("uxb_migration_dismissed", "1");
+    wrap.remove();
+  });
 }
 
 boot();
