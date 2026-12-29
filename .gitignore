@@ -10,3 +10,5 @@ dist/
 build/
 probe/unixnu-probe*
 .DS_Store
+AGENT.md
+agent.md
