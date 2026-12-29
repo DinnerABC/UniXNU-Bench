@@ -630,7 +630,7 @@ class Database:
             if browser_ua_hash and row["browser_ua_hash"] and row["browser_ua_hash"] != browser_ua_hash:
                 return None
             hbs = json.loads(row["heartbeats_json"] or "[]")
-            if len(hbs) < 40:
+            if len(hbs) < 64:
                 hbs.append({"ts": now.isoformat(), "stage": stage[:24], "step": step_key[:40]})
                 conn.execute(
                     "UPDATE bench_tickets SET heartbeats_json = ? WHERE ticket = ?",
@@ -1000,6 +1000,7 @@ class Database:
             cpu_multi=srv_nt,
             memory=srv_mem,
             gpu=srv_gpu or srv_ex_gpu,
+            npu=srv_npu,
             cpu_cores=eff_hw["cpu_cores"],
             gpu_backend=eff_hw["gpu_backend"],
             gpu_name=eff_hw["gpu_name"] or eff_hw["gpu_renderer"],
@@ -1344,6 +1345,7 @@ class Database:
                 ("cpu_multi", "cpu_multi"),
                 ("memory", "memory_score"),
                 ("gpu", "gpu_score"),
+                ("npu", "npu_score"),
             ):
                 val = row[col]
                 if val is None:

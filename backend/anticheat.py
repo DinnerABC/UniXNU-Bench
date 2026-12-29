@@ -135,6 +135,14 @@ def recompute_subtest_score(key: str, value: float, fallback_score: int, unit: s
         return _clamp_score(v * 19.0, 500000)
     if key == "cpu_wasm_native":
         return _clamp_score(v * 0.46, 500000)
+    if key == "cpu_wasm_simd128":
+        return _clamp_score(v * 185.0, 500000)
+    if key == "cpu_compiler_ast":
+        return _clamp_score(v * 108.0, 500000)
+    if key == "cpu_nav_astar":
+        return _clamp_score(v * 520.0, 500000)
+    if key == "cpu_image_fft_cv":
+        return _clamp_score(v * 32.0, 500000)
     if key == "cpu_crypto_aes_sha":
         return _clamp_score(v * 1.8, 500000)
     if key == "cpu_compress_json":
@@ -143,6 +151,8 @@ def recompute_subtest_score(key: str, value: float, fallback_score: int, unit: s
         return _clamp_score(v * 105.0, 500000)
     if key == "cpu_multi_int_crypto":
         return _clamp_score(v * 1000.0 * 0.24)
+    if key == "cpu_multi_wasm_simd":
+        return _clamp_score(v * 96.0)
     if key == "cpu_multi_fp64":
         return _clamp_score(v * 620.0)
     if key == "cpu_multi_accelerate":
@@ -151,6 +161,8 @@ def recompute_subtest_score(key: str, value: float, fallback_score: int, unit: s
         return _clamp_score(v * 68.0)
     if key == "cpu_multi_compress":
         return _clamp_score(v * 6.5)
+    if key == "cpu_multi_workqueue":
+        return _clamp_score(v * 3.0)
     if key == "cpu_multi_sustained":
         m_gf = re.search(r"([\d.]+)\s*GF\b", str(unit or ""), re.I)
         if m_gf:
@@ -164,12 +176,16 @@ def recompute_subtest_score(key: str, value: float, fallback_score: int, unit: s
         return _clamp_score(v * 210.0, 500000)
     if key == "mem_cache_staircase":
         return _clamp_score(420000.0 / max(v, 5.0), 500000) if v > 0 else 80
+    if key == "mem_btree_sqlite":
+        return _clamp_score(v * 32.0, 500000)
     if key == "mem_multi_bw":
         return _clamp_score(v * 85.0, 500000)
     if key == "apple_storage_io":
         return _clamp_score(v * 14.0, 200000) if v > 0 else 400
     if key == "apple_audio_dsp":
         return _clamp_score(v * 68.0, 200000) if v > 0 else 300
+    if key == "apple_pdf_vector_2d":
+        return _clamp_score(v * 24.0, 200000) if v > 0 else 300
     if key == "apple_vsync_compositor":
         return max(80, min(int(fallback_score), 12000))
     if key == "gpu_pso_compile":
@@ -178,8 +194,12 @@ def recompute_subtest_score(key: str, value: float, fallback_score: int, unit: s
         return _clamp_score(v * 135.0)
     if key == "gpu_raymarch_3d":
         return _clamp_score(v * 18.0)
+    if key == "gpu_bloom_postfx":
+        return _clamp_score(v * 48.0)
     if key == "gpu_geometry_tris":
         return _clamp_score(v * 260.0)
+    if key == "gpu_particle_sph":
+        return _clamp_score(v * 380.0)
     if key == "gpu_texture_fill":
         return _clamp_score(v * 9200.0)
     if key == "gpu_metal_fp32":
@@ -213,8 +233,10 @@ def recompute_subtest_score(key: str, value: float, fallback_score: int, unit: s
         return _clamp_score(v * 14.0)
     if key == "npu_webgpu_attention":
         return _clamp_score(v * 35.0)
+    if key == "npu_llm_decode":
+        return _clamp_score(v * 0.10)
     if key == "npu_cpu_int8_wasm":
-        return _clamp_score(v * 12.0)
+        return _clamp_score(v * 650.0)
     if key == "npu_metal_fp16":
         return _clamp_score(v * 12.0)
     if key == "npu_metal_mps":
@@ -228,25 +250,26 @@ def recompute_subtest_score(key: str, value: float, fallback_score: int, unit: s
 
 CPU_1T_KEYS = {
     "cpu_int_sieve", "cpu_fp64_gemm", "cpu_fp32_nbody", "cpu_fp32_accelerate_1t",
-    "cpu_wasm_native", "cpu_crypto_aes_sha", "cpu_compress_json", "cpu_raytrace_1t",
+    "cpu_wasm_native", "cpu_wasm_simd128", "cpu_compiler_ast", "cpu_nav_astar",
+    "cpu_image_fft_cv", "cpu_crypto_aes_sha", "cpu_compress_json", "cpu_raytrace_1t",
 }
 CPU_NT_KEYS = {
-    "cpu_multi_int_crypto", "cpu_multi_fp64", "cpu_multi_accelerate",
-    "cpu_multi_raytrace", "cpu_multi_compress", "cpu_multi_sustained",
+    "cpu_multi_int_crypto", "cpu_multi_wasm_simd", "cpu_multi_fp64", "cpu_multi_accelerate",
+    "cpu_multi_raytrace", "cpu_multi_compress", "cpu_multi_workqueue", "cpu_multi_sustained",
 }
 MEM_KEYS = {
     "mem_seq_read", "mem_seq_write", "mem_stream_triad",
-    "mem_cache_staircase", "mem_multi_bw",
+    "mem_cache_staircase", "mem_btree_sqlite", "mem_multi_bw",
 }
 GPU_KEYS = {
-    "gpu_pso_compile", "gpu_shader_fp32", "gpu_raymarch_3d",
-    "gpu_geometry_tris", "gpu_texture_fill", "gpu_metal_fp32",
+    "gpu_pso_compile", "gpu_shader_fp32", "gpu_raymarch_3d", "gpu_bloom_postfx",
+    "gpu_geometry_tris", "gpu_particle_sph", "gpu_texture_fill", "gpu_metal_fp32",
     "gpu_iosurface_blit", "gpu_webgpu_compute",
 }
 GPU_OUTLIER_KEYS = {
     # Exclude gpu_pso_compile (compile latency) from throughput outlier median check.
-    "gpu_shader_fp32", "gpu_raymarch_3d", "gpu_geometry_tris",
-    "gpu_texture_fill", "gpu_metal_fp32", "gpu_webgpu_compute",
+    "gpu_shader_fp32", "gpu_raymarch_3d", "gpu_bloom_postfx", "gpu_geometry_tris",
+    "gpu_particle_sph", "gpu_texture_fill", "gpu_metal_fp32", "gpu_webgpu_compute",
 }
 EXTREME_CPU_KEYS = {
     "extreme_cpu_fp64", "extreme_cpu_wasm_crypto", "extreme_cpu_torture",
@@ -256,7 +279,7 @@ EXTREME_GPU_KEYS = {
 }
 NPU_KEYS = {
     "npu_webnn_infer", "npu_webgpu_fp16_gemm", "npu_webgpu_int8_dp4a",
-    "npu_webgpu_attention", "npu_cpu_int8_wasm", "npu_metal_fp16",
+    "npu_webgpu_attention", "npu_llm_decode", "npu_cpu_int8_wasm", "npu_metal_fp16",
     "npu_metal_mps", "npu_ane_coreml", "npu_bnns_cpu",
 }
 
@@ -390,6 +413,8 @@ def audit_submission_integrity(
     for npu_k in ("npu_webgpu_fp16_gemm", "npu_webgpu_int8_dp4a", "npu_webgpu_attention", "npu_webnn_infer", "npu_metal_fp16", "npu_metal_mps", "npu_ane_coreml"):
         if npu_k in subtests and float(subtests[npu_k].get("value", 0)) > 500000 * g_cnt:
             flags.append(f"NPU compute value exceeds realistic ceiling ({npu_k}={subtests[npu_k].get('value')})")
+    if "npu_llm_decode" in subtests and float(subtests["npu_llm_decode"].get("value", 0)) > 10000000 * g_cnt:
+        flags.append(f"LLM decode throughput exceeds realistic ceiling ({subtests['npu_llm_decode'].get('value')} Tok/s)")
     if "mem_seq_read" in subtests and float(subtests["mem_seq_read"].get("value", 0)) > 3000:
         flags.append(f"Memory seq read exceeds physical bandwidth ceiling ({subtests['mem_seq_read'].get('value')} GB/s)")
 

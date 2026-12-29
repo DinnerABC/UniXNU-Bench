@@ -9,6 +9,7 @@ REF_CPU_SINGLE = 2000.0
 REF_CPU_MULTI = 6000.0
 REF_MEMORY = 5000.0
 REF_GPU = 8000.0
+REF_NPU = 4000.0
 OVERALL_SCALE = 5000.0
 
 # Missing / unadapted Metal GPU baseline penalty for Overall ranking:
@@ -22,6 +23,14 @@ WEIGHTS_FULL = {
     "cpu_multi": 0.30,
     "memory": 0.15,
     "gpu": 0.30,
+}
+
+WEIGHTS_FULL_V25 = {
+    "cpu_single": 0.23,
+    "cpu_multi": 0.28,
+    "memory": 0.14,
+    "gpu": 0.25,
+    "npu": 0.10,
 }
 
 WEIGHTS_COMPUTE_ONLY = {
@@ -185,6 +194,7 @@ def compute_scores(
     cpu_multi: int | None,
     memory: int | None,
     gpu: int | None,
+    npu: int | None = None,
     cpu_cores: int,
     gpu_backend: str = "None",
     gpu_name: str = "",
@@ -232,12 +242,22 @@ def compute_scores(
             eff_gpu = UNADAPTED_GPU_PENALTY_EQUIV
 
         g_norm = max(eff_gpu, 1.0) / REF_GPU
-        full_geo = (
-            (s_norm ** WEIGHTS_FULL["cpu_single"])
-            * (m_norm ** WEIGHTS_FULL["cpu_multi"])
-            * (mem_norm ** WEIGHTS_FULL["memory"])
-            * (g_norm ** WEIGHTS_FULL["gpu"])
-        )
+        if npu is not None and npu > 0:
+            n_norm = max(float(npu), 1.0) / REF_NPU
+            full_geo = (
+                (s_norm ** WEIGHTS_FULL_V25["cpu_single"])
+                * (m_norm ** WEIGHTS_FULL_V25["cpu_multi"])
+                * (mem_norm ** WEIGHTS_FULL_V25["memory"])
+                * (g_norm ** WEIGHTS_FULL_V25["gpu"])
+                * (n_norm ** WEIGHTS_FULL_V25["npu"])
+            )
+        else:
+            full_geo = (
+                (s_norm ** WEIGHTS_FULL["cpu_single"])
+                * (m_norm ** WEIGHTS_FULL["cpu_multi"])
+                * (mem_norm ** WEIGHTS_FULL["memory"])
+                * (g_norm ** WEIGHTS_FULL["gpu"])
+            )
         # Apply gentle adaptation factor (0.85..1.00) when compositor/crypto/codecs/IO fail
         adapt_factor = 0.85 + 0.15 * (adaptation_score / 100.0)
         overall = int(round(OVERALL_SCALE * full_geo * adapt_factor))

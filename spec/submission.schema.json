@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/UniXNU/UniXNU-Bench/spec/submission.schema.json",
-  "title": "UniXNU-Bench Submission v2.3",
+  "title": "UniXNU-Bench Submission v2.5",
   "type": "object",
   "required": ["schema_version", "os", "hardware", "scores"],
   "properties": {
     "schema_version": { "const": "1.0" },
-    "mode": { "enum": ["overall", "cpu_single", "cpu_multi", "memory", "gpu", "extreme"] },
+    "mode": { "enum": ["overall", "cpu_single", "cpu_multi", "memory", "gpu", "extreme", "npu"] },
     "client_version": { "type": "string", "minLength": 1, "maxLength": 32 },
     "submitter": { "type": "string", "maxLength": 64 },
     "board_repo": { "type": "string", "maxLength": 160 },
@@ -75,8 +75,10 @@
         "gpu_name": { "type": "string", "maxLength": 180 },
         "gpu_renderer": { "type": "string", "maxLength": 256 },
         "gpu_backend": {
-          "enum": ["NativeMetal", "VulkanCompat", "WebGL2", "WebGPU", "Software", "None"]
+          "enum": ["NativeMetal", "VulkanCompat", "WebGL2", "WebGPU", "CUDA", "MultiGPU-CUDA", "Software", "None"]
         },
+        "gpu_count": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "vram_gb": { "type": "integer", "minimum": 0, "maximum": 16384 },
         "user_agent": { "type": "string", "maxLength": 300 },
         "ua_model": { "type": "string", "maxLength": 128 },
         "arch": { "type": "string", "maxLength": 32 },
@@ -93,17 +95,18 @@
       "type": "object",
       "properties": {
         "cpu_single": { "type": ["integer", "null"], "minimum": 50, "maximum": 500000 },
-        "cpu_multi": { "type": ["integer", "null"], "minimum": 50, "maximum": 2000000 },
-        "memory": { "type": ["integer", "null"], "minimum": 50, "maximum": 500000 },
-        "gpu": { "type": ["integer", "null"], "minimum": 50, "maximum": 2000000 },
-        "extreme": { "type": ["integer", "null"], "minimum": 50, "maximum": 5000000 },
+        "cpu_multi": { "type": ["integer", "null"], "minimum": 50, "maximum": 10000000 },
+        "memory": { "type": ["integer", "null"], "minimum": 50, "maximum": 5000000 },
+        "gpu": { "type": ["integer", "null"], "minimum": 50, "maximum": 50000000 },
+        "extreme": { "type": ["integer", "null"], "minimum": 50, "maximum": 50000000 },
+        "npu": { "type": ["integer", "null"], "minimum": 50, "maximum": 50000000 },
         "subtests": {
           "type": "object",
           "additionalProperties": {
             "type": "object",
             "required": ["score", "unit", "value"],
             "properties": {
-              "score": { "type": "integer", "minimum": 1, "maximum": 5000000 },
+              "score": { "type": "integer", "minimum": 1, "maximum": 50000000 },
               "value": { "type": "number", "minimum": 0 },
               "unit": { "type": "string", "minLength": 1, "maxLength": 24 }
             }

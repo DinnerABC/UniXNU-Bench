@@ -103,7 +103,7 @@ def test_clean_empty_leaderboard_on_boot(client: TestClient) -> None:
     r = client.get("/api/v1/leaderboard")
     assert r.status_code == 200
     assert r.json()["total"] == 0
-    assert r.json()["current_version"] == "v2.4"
+    assert r.json()["current_version"] == "v2.5"
 
 
 def test_unauthenticated_bench_start_and_submit_are_blocked(client: TestClient) -> None:
@@ -1187,3 +1187,94 @@ def test_gpu_bringup_not_falsely_flagged_and_raymarch_scaled() -> None:
     )
     assert audit.status == "ok"
     assert audit.flags == []
+
+
+def test_v25_geekbench_workloads_and_overall_npu_scoring(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.anticheat import recompute_subtest_score
+
+    # 1. Canonical server recomputation for all 11 new v2.5 Geekbench-class workloads + CPU INT8 recalibration
+    assert recompute_subtest_score("cpu_wasm_simd128", 20.0, 100) == 3700
+    assert recompute_subtest_score("cpu_compiler_ast", 32.0, 100) == 3456
+    assert recompute_subtest_score("cpu_nav_astar", 6.5, 100) == 3380
+    assert recompute_subtest_score("cpu_image_fft_cv", 110.0, 100) == 3520
+    assert recompute_subtest_score("cpu_multi_wasm_simd", 180.0, 100) == 17280
+    assert recompute_subtest_score("cpu_multi_workqueue", 5800.0, 100) == 17400
+    assert recompute_subtest_score("mem_btree_sqlite", 140.0, 100) == 4480
+    assert recompute_subtest_score("apple_pdf_vector_2d", 150.0, 100) == 3600
+    assert recompute_subtest_score("gpu_bloom_postfx", 2500.0, 100) == 120000
+    assert recompute_subtest_score("gpu_particle_sph", 320.0, 100) == 121600
+    assert recompute_subtest_score("npu_llm_decode", 165000.0, 100) == 16500
+    assert recompute_subtest_score("npu_cpu_int8_wasm", 1.8, 100) == 1170
+
+    # 2. Full v2.5 overall submission with NPU folds NPU into overall score and passes all integrity audits
+    _login_user(client, monkeypatch)
+    _clear_rate_limits(app_main.db)
+    start = client.post("/api/v1/bench/start", json={"mode": "overall"}).json()
+    ticket = start["ticket"]
+    _backdate_ticket(app_main.db, ticket, seconds_ago=118)
+    for idx in range(12):
+        hb = client.post(
+            "/api/v1/bench/heartbeat",
+            json={"ticket": ticket, "stage": "cpu_single", "step_key": f"v25_{idx}"},
+        )
+        assert hb.status_code == 200
+
+    v25_subtests = {
+        "cpu_int_sieve": {"score": 999, "value": 2400.0, "unit": "MOPS"},
+        "cpu_compiler_ast": {"score": 999, "value": 32.0, "unit": "MNodes/s"},
+        "cpu_nav_astar": {"score": 999, "value": 6.5, "unit": "MNodes/s"},
+        "cpu_image_fft_cv": {"score": 999, "value": 110.0, "unit": "MPix/s"},
+        "cpu_wasm_simd128": {"score": 999, "value": 20.0, "unit": "GFLOPS (SIMD128)"},
+        "cpu_multi_wasm_simd": {"score": 999, "value": 150.0, "unit": "GFLOPS (8T)"},
+        "cpu_multi_fp64": {"score": 999, "value": 22.0, "unit": "GFLOPS (8T)"},
+        "cpu_multi_workqueue": {"score": 999, "value": 4600.0, "unit": "Tasks/s (8T)"},
+        "mem_seq_read": {"score": 999, "value": 28.0, "unit": "GB/s"},
+        "mem_stream_triad": {"score": 999, "value": 25.0, "unit": "GB/s"},
+        "mem_btree_sqlite": {"score": 999, "value": 145.0, "unit": "MOps/s"},
+        "apple_pdf_vector_2d": {"score": 999, "value": 155.0, "unit": "Pages/s"},
+        "gpu_shader_fp32": {"score": 999, "value": 620.0, "unit": "GFLOPS"},
+        "gpu_bloom_postfx": {"score": 999, "value": 1700.0, "unit": "FPS (3-Pass HDR)"},
+        "gpu_particle_sph": {"score": 999, "value": 215.0, "unit": "MPts/s"},
+        "npu_webgpu_fp16_gemm": {"score": 999, "value": 850.0, "unit": "GFLOPS (MTL FP16)"},
+        "npu_llm_decode": {"score": 999, "value": 150000.0, "unit": "Tok/s (WGSL Q4)"},
+        "npu_cpu_int8_wasm": {"score": 999, "value": 2.2, "unit": "GOPS (CPU INT8)"},
+    }
+    resp = client.post(
+        "/api/v1/submissions",
+        json={
+            "schema_version": "1.0",
+            "mode": "overall",
+            "client_version": "web-2.5",
+            "bench_ticket": ticket,
+            "proof_hash": compute_bound_proof_hash(
+                compute_challenge_hash(start["nonce"], start["challenge_iters"]),
+                "overall",
+                v25_subtests,
+            ),
+            "os": {"family": "macOS", "version": "27.3", "page_size_bytes": 16384},
+            "hardware": {
+                "cpu_cores": 8,
+                "browser_cores": 8,
+                "ram_mb": 16384,
+                "gpu_name": "Adreno 840",
+                "gpu_backend": "NativeMetal",
+            },
+            "scores": {
+                "cpu_single": 999,
+                "cpu_multi": 999,
+                "memory": 999,
+                "gpu": 999,
+                "npu": 999,
+                "subtests": v25_subtests,
+            },
+        },
+    )
+    assert resp.status_code == 201
+    created = resp.json()
+    assert created["bench_version"] == "v2.5"
+    assert created["integrity_status"] == "ok"
+    assert created["integrity_flags"] == []
+    assert created["scores"]["npu"] > 5000
+    assert created["scores"]["overall"] > 10000
+    detail = client.get(f"/api/v1/submissions/{created['id']}").json()
+    assert detail["percentiles"]["npu"] == 100

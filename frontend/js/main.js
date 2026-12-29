@@ -8,6 +8,7 @@ import { executeBenchmark, BENCH_VERSION, BENCH_CLIENT_VERSION } from "./benchEn
 import { escapeHtml, fmtNum, chipKindLabel, osBadgeHtml, platformBadgeHtml, pageBadgeHtml, gpuBackendBadgeHtml, renderRadarSvg, renderClusterTopology, renderIndexBarChart } from "./charts.js";
 import { unlockCrabAudio, isDesktopNonUniXnu, playCrabEasterEgg } from "./crabEaster.js";
 import { runMetalFeatureProbe } from "./metalProbe.js";
+import { exportScoreCardPng } from "./scoreCard.js";
 
 const TEXT = {
   zh: {
@@ -38,13 +39,13 @@ const TEXT = {
     publishing: "提交中…",
     published: "已提交",
     hintByMode: {
-      overall: "29–31 项测试（含 NPU）· 约 115 秒",
+      overall: "39–42 项权威测试（含 NPU / LLM）· 约 115 秒",
       extreme: "CPU / GPU 满载测试 · 约 50 秒",
-      cpu_single: "7 项单核测试 · 约 22 秒",
-      cpu_multi: "5 项多核与稳态测试 · 约 28 秒",
-      memory: "7 项内存、缓存与 I/O 测试 · 约 22 秒",
-      gpu: "6–7 项图形与算力测试 · 约 26 秒",
-      npu: "ANE / WebNN / Metal FP16 & INT8 AI · 约 15 秒",
+      cpu_single: "11 项单核微架构与真实负载 · 约 28 秒",
+      cpu_multi: "7 项全核、P+E 异构队列与稳态 · 约 31 秒",
+      memory: "9 项内存、缓存、数据库与 2D/I/O · 约 23 秒",
+      gpu: "8–9 项图形、3-Pass HDR、粒子流体与算力 · 约 28 秒",
+      npu: "5–6 项 ANE / Metal FP16 / INT8 与端侧 LLM 解码 · 约 16 秒",
     },
     allOs: "全部",
     searchPlaceholder: "搜索设备、SoC 或用户",
@@ -100,13 +101,13 @@ const TEXT = {
     publishing: "Submitting…",
     published: "Submitted",
     hintByMode: {
-      overall: "29–31 tests (incl. NPU) · ~115s",
+      overall: "39–42 authoritative tests (incl. NPU / LLM) · ~115s",
       extreme: "CPU / GPU burn-in · ~50s",
-      cpu_single: "7 single-core tests · ~22s",
-      cpu_multi: "5 multi-core & stability tests · ~28s",
-      memory: "7 memory, cache & I/O tests · ~22s",
-      gpu: "6–7 graphics & compute tests · ~26s",
-      npu: "ANE / WebNN / Metal FP16 & INT8 AI · ~15s",
+      cpu_single: "11 single-core real-world & SIMD tests · ~28s",
+      cpu_multi: "7 multi-core, P+E work-queue & stability tests · ~31s",
+      memory: "9 memory, cache, database & 2D/I/O tests · ~23s",
+      gpu: "8–9 graphics, 3-Pass HDR, fluid & compute tests · ~28s",
+      npu: "5–6 ANE / Metal FP16 / INT8 & LLM Q4 decode tests · ~16s",
     },
     allOs: "All",
     searchPlaceholder: "Search device, SoC, or user",
@@ -148,29 +149,43 @@ const MODES = [
 
 const SUBTEST_LABELS = {
   cpu_int_sieve: "CPU 1T · Prime Sieve & Int",
+  cpu_compiler_ast: "CPU 1T · Clang/AST Compiler & SSA",
+  cpu_nav_astar: "CPU 1T · Road Graph A* Navigation",
   cpu_fp64_gemm: "CPU 1T · FP64 64×64 GEMM",
   cpu_fp32_nbody: "CPU 1T · FP32 N-Body Vector",
+  cpu_image_fft_cv: "CPU 1T · Sobel Edge CV + 1024-pt FFT",
   cpu_wasm_native: "CPU 1T · Native WebAssembly",
+  cpu_wasm_simd128: "CPU 1T · WASM SIMD128 f32x4",
   cpu_crypto_aes_sha: "CPU 1T · AES-256-GCM + SHA-256",
   cpu_compress_json: "CPU 1T · LZ77 Compress + JSON",
   cpu_raytrace_1t: "CPU 1T · Raytracing",
+  cpu_fp32_accelerate_1t: "CPU 1T · Apple Accelerate SGEMM",
   cpu_multi_int_crypto: "CPU NT · All-Core Int/WASM",
+  cpu_multi_wasm_simd: "CPU NT · All-Core SIMD128 Vector",
   cpu_multi_fp64: "CPU NT · All-Core FP64 GEMM",
+  cpu_multi_accelerate: "CPU NT · Accelerate All-Core SGEMM",
   cpu_multi_raytrace: "CPU NT · All-Core Raytracing",
   cpu_multi_compress: "CPU NT · Parallel LZ77",
+  cpu_multi_workqueue: "CPU NT · P+E Hetero Work-Queue",
   cpu_multi_sustained: "CPU NT · Sustained Stability",
   mem_seq_read: "Mem · 64 MiB Seq Read",
   mem_seq_write: "Mem · 64 MiB Seq Write",
   mem_stream_triad: "Mem · STREAM Triad",
   mem_cache_staircase: "Cache · 32M DRAM Latency",
+  mem_btree_sqlite: "Database · In-Memory Hash-Join & Sort",
   mem_multi_bw: "Mem · Multi-Thread Aggregate",
   apple_storage_io: "Storage · OPFS / Disk",
   apple_audio_dsp: "Audio · 48kHz Multi-Voice DSP",
+  apple_pdf_vector_2d: "2D Vector · CoreGraphics / PDF Bezier",
   gpu_pso_compile: "GPU · 16-Shader PSO Compile",
   gpu_shader_fp32: "GPU · 1K FP32 Shader",
   gpu_raymarch_3d: "GPU · 3D SDF Raymarching",
+  gpu_bloom_postfx: "GPU · 3-Pass HDR Kawase Bloom & ACES",
   gpu_geometry_tris: "GPU · 150K Triangles",
+  gpu_particle_sph: "GPU · 65K-Particle 3D Fluid Advection",
   gpu_texture_fill: "GPU · 1K Texture Fillrate",
+  gpu_metal_fp32: "GPU · Native Metal FP32 Compute",
+  gpu_iosurface_blit: "GPU · IOSurface Zero-Copy Blit",
   apple_vsync_compositor: "Compositor · VSync",
   gpu_webgpu_compute: "WebGPU · WGSL Compute",
   extreme_cpu_fp64: "CPU 极限 · 128×128 FP64",
@@ -184,6 +199,7 @@ const SUBTEST_LABELS = {
   npu_webgpu_fp16_gemm: "AI · FP16 矩阵乘 (GEMM)",
   npu_webgpu_int8_dp4a: "AI · INT8 量化推理 (MAC)",
   npu_webgpu_attention: "AI · Attention Softmax + GELU",
+  npu_llm_decode: "AI / LLM · Q4_0 RoPE + SwiGLU Decode",
   npu_cpu_int8_wasm: "AI · CPU INT8 基线",
   npu_metal_fp16: "Metal AI · FP16 算力",
   npu_metal_mps: "MPS · FP16 矩阵乘",
@@ -229,6 +245,7 @@ const state = {
   boardQuery: "",
   boardData: null,
   knownSocs: [],
+  compareRun: null,
 
   probe: {
     status: "idle", // idle | listening | verified
@@ -258,6 +275,206 @@ function showToast(msg) {
   el.textContent = msg;
   toastRoot.appendChild(el);
   setTimeout(() => el.remove(), 2600);
+}
+
+const REFERENCE_BASELINES = {
+  overall: {
+    baseScore: 8500,
+    baseNameZh: "骁龙 8 Gen 2",
+    baseNameEn: "SD 8 Gen 2",
+    anchors: [
+      { zh: "骁龙 8 Gen 2 基准", en: "Snapdragon 8 Gen 2 (Ref)", score: 8500 },
+      { zh: "Apple M2", en: "Apple M2", score: 11200 },
+      { zh: "骁龙 8 Elite Gen 5 (SM8850P)", en: "Snapdragon 8 Elite Gen 5", score: 16400 },
+      { zh: "Apple M4 Max", en: "Apple M4 Max", score: 26500 },
+    ],
+  },
+  cpu_single: {
+    baseScore: 2500,
+    baseNameZh: "骁龙 8 Gen 2",
+    baseNameEn: "SD 8 Gen 2",
+    anchors: [
+      { zh: "骁龙 8 Gen 2", en: "Snapdragon 8 Gen 2", score: 2500 },
+      { zh: "Apple M2", en: "Apple M2", score: 3400 },
+      { zh: "骁龙 8 Elite Gen 5", en: "Snapdragon 8 Elite Gen 5", score: 5000 },
+      { zh: "Ryzen 9 9950X", en: "Ryzen 9 9950X", score: 5400 },
+    ],
+  },
+  cpu_multi: {
+    baseScore: 7400,
+    baseNameZh: "骁龙 8 Gen 2",
+    baseNameEn: "SD 8 Gen 2",
+    anchors: [
+      { zh: "骁龙 8 Gen 2 (8C)", en: "Snapdragon 8 Gen 2 (8C)", score: 7400 },
+      { zh: "骁龙 8 Elite Gen 5 (8C)", en: "Snapdragon 8 Elite Gen 5", score: 13400 },
+      { zh: "Apple M4 Pro (14C)", en: "Apple M4 Pro (14C)", score: 22500 },
+      { zh: "Ryzen 9 9950X (16C/32T)", en: "Ryzen 9 9950X (32T)", score: 34000 },
+    ],
+  },
+  memory: {
+    baseScore: 4800,
+    baseNameZh: "骁龙 8 Gen 2",
+    baseNameEn: "SD 8 Gen 2",
+    anchors: [
+      { zh: "LPDDR5X-8533 (8 Gen 2)", en: "LPDDR5X-8533 (8 Gen 2)", score: 4800 },
+      { zh: "LPDDR5X-10700 (SM8850P)", en: "LPDDR5X-10700 (SM8850P)", score: 6350 },
+      { zh: "Apple M4 Unified", en: "Apple M4 Unified", score: 8600 },
+      { zh: "DDR5-6400 Dual-Channel", en: "DDR5-6400 Dual-Channel", score: 11500 },
+    ],
+  },
+  gpu: {
+    baseScore: 34500,
+    baseNameZh: "Adreno 740",
+    baseNameEn: "Adreno 740",
+    anchors: [
+      { zh: "Adreno 740 (8 Gen 2)", en: "Adreno 740 (8 Gen 2)", score: 34500 },
+      { zh: "Adreno 840 (SM8850P)", en: "Adreno 840 (SM8850P)", score: 81500 },
+      { zh: "Radeon 880M / Apple M2", en: "Radeon 880M / Apple M2", score: 132000 },
+      { zh: "RTX 4090 Desktop", en: "RTX 4090 Desktop", score: 520000 },
+    ],
+  },
+  npu: {
+    baseScore: 7200,
+    baseNameZh: "8 Gen 2 AI",
+    baseNameEn: "8 Gen 2 AI",
+    anchors: [
+      { zh: "CPU INT8 通用基线", en: "CPU INT8 Baseline", score: 1100 },
+      { zh: "骁龙 8 Gen 2 GPU/AI", en: "Snapdragon 8 Gen 2 AI", score: 7200 },
+      { zh: "Radeon 880M / Apple M2 AI", en: "Radeon 880M / Apple M2 AI", score: 14500 },
+      { zh: "Apple M4 Max / RTX FP16 AI", en: "Apple M4 Max / RTX AI", score: 48000 },
+    ],
+  },
+};
+
+function deltaBadgeHtml(curVal, baseVal) {
+  if (!curVal || !baseVal || baseVal <= 0) return "";
+  const pct = ((curVal - baseVal) / baseVal) * 100;
+  if (!Number.isFinite(pct)) return "";
+  const sign = pct >= 0 ? "+" : "";
+  const cls = Math.abs(pct) < 1.0 ? "is-even" : pct > 0 ? "is-pos" : "is-neg";
+  return `<span class="delta-pill ${cls} mono num">${sign}${pct.toFixed(1)}%</span>`;
+}
+
+function renderReferenceBaselineHtml(mode, scoreVal, currentLabel, lang = "zh") {
+  const cfg = REFERENCE_BASELINES[mode] || REFERENCE_BASELINES.overall;
+  if (!cfg || !scoreVal || scoreVal <= 0) return "";
+  const isZh = lang === "zh";
+  const rows = [
+    ...cfg.anchors.map((a) => ({ name: isZh ? a.zh : a.en, score: a.score, isCurrent: false })),
+    { name: currentLabel || (isZh ? "当前设备" : "This Run"), score: scoreVal, isCurrent: true },
+  ].sort((a, b) => b.score - a.score);
+  const maxScore = Math.max(1, ...rows.map((r) => r.score));
+  const mult = (scoreVal / cfg.baseScore).toFixed(2);
+  const baseName = isZh ? cfg.baseNameZh : cfg.baseNameEn;
+
+  return `
+    <div class="ref-baseline-box">
+      <div class="ref-baseline-head">
+        <span class="field-label" style="margin:0">${isZh ? "权威基准参照对比" : "Reference Baseline Comparison"}</span>
+        <span class="ref-mult-pill mono num">${mult}× vs ${escapeHtml(baseName)}</span>
+      </div>
+      <div class="ref-baseline-list">
+        ${rows
+          .map((r) => {
+            const pct = Math.max(4, Math.min(100, Math.round((r.score / maxScore) * 100)));
+            return `
+              <div class="ref-row ${r.isCurrent ? "is-current" : ""}">
+                <span class="ref-name">${escapeHtml(r.name)}</span>
+                <div class="ref-track"><div class="ref-fill" style="width:${pct}%"></div></div>
+                <span class="ref-score mono num">${fmtNum(r.score)}</span>
+              </div>`;
+          })
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
+function buildScoreCardPayloadFromLive() {
+  const sc = state.lastResult || {};
+  const det = state.detected || {};
+  const diag = state.lastDiagnostics || {};
+  const adapt = state.lastAdaptation;
+  const primaryMode = MODES.find((m) => m.id === state.selectedMode) || MODES[0];
+  const primaryScore = state.selectedMode === "overall" ? sc.overall : sc[state.selectedMode];
+  const smpRatio = sc.cpu_single && sc.cpu_multi ? (sc.cpu_multi / sc.cpu_single).toFixed(2) : null;
+  const refCfg = REFERENCE_BASELINES[state.selectedMode] || REFERENCE_BASELINES.overall;
+  const vsBaseline = refCfg && primaryScore ? `${(primaryScore / refCfg.baseScore).toFixed(2)}× vs ${state.lang === "zh" ? refCfg.baseNameZh : refCfg.baseNameEn}` : "";
+  const socId = det.resolution?.soc_id && det.resolution.soc_id !== "UNKNOWN" ? det.resolution.soc_id : "Device";
+  const socName = state.lang === "zh" ? (det.resolution?.soc_name_zh || socId) : (det.resolution?.soc_name || socId);
+  const devTitle = state.lang === "zh"
+    ? (det.resolution?.device_name_zh || det.resolution?.device_name || socName)
+    : (det.resolution?.device_name || socName);
+  const tiles = [
+    sc.cpu_single ? { label: L("modeSingle"), value: sc.cpu_single } : null,
+    sc.cpu_multi ? { label: L("modeMulti"), value: sc.cpu_multi, sub: smpRatio ? `SMP ${smpRatio}×` : "" } : null,
+    sc.memory ? { label: L("modeMemory"), value: sc.memory, sub: sc.subtests?.mem_seq_read ? `${sc.subtests.mem_seq_read.value} GB/s` : "" } : null,
+    sc.gpu ? { label: L("modeGpu"), value: sc.gpu } : null,
+    sc.npu ? { label: L("modeNpu"), value: sc.npu, sub: sc.subtests?.npu_llm_decode ? `${Math.round(sc.subtests.npu_llm_decode.value)} Tok/s` : "" } : null,
+  ].filter(Boolean);
+
+  return {
+    benchVersion: BENCH_VERSION,
+    verified: state.probe.status === "verified",
+    deviceTitle: devTitle,
+    socId,
+    socLabel: socName !== socId ? `${socName} (${socId})` : socId,
+    osLabel: det.os ? `${det.os.family || ""}${det.os.version ? ` ${det.os.version}` : ""}`.trim() : "",
+    coresRamLabel: det.hardware ? `${det.hardware.cpu_cores || "?"}T · ${Math.round((det.hardware.ram_mb || 0) / 1024)}G` : "",
+    gpuLabel: det.hardware?.gpu_backend || "",
+    author: state.auth.user?.login || "",
+    primaryLabel: L(primaryMode.key),
+    primaryScore: primaryScore || 0,
+    smpRatio,
+    adaptPct: adapt ? adapt.score : null,
+    vsBaseline,
+    tiles,
+    scores: sc,
+    subtestCount: Object.keys(sc.subtests || {}).length,
+    diagnostics: diag,
+  };
+}
+
+function buildScoreCardPayloadFromRun(run) {
+  const sc = run.scores || {};
+  const modeMeta = MODES.find((m) => m.id === (run.mode || "overall")) || MODES[0];
+  const primaryScore = sc.overall || sc[run.mode] || sc.extreme || sc.npu || sc.cpu_multi || sc.cpu_single || 0;
+  const primaryModeId = sc.overall ? "overall" : (run.mode || "overall");
+  const smpRatio = sc.cpu_single && sc.cpu_multi ? (sc.cpu_multi / sc.cpu_single).toFixed(2) : null;
+  const refCfg = REFERENCE_BASELINES[primaryModeId] || REFERENCE_BASELINES.overall;
+  const vsBaseline = refCfg && primaryScore ? `${(primaryScore / refCfg.baseScore).toFixed(2)}× vs ${state.lang === "zh" ? refCfg.baseNameZh : refCfg.baseNameEn}` : "";
+  const socId = run.soc?.id && run.soc.id !== "UNKNOWN" ? run.soc.id : "Device";
+  const socName = (state.lang === "zh" ? run.soc?.name_zh : run.soc?.name) || socId;
+  const subs = run.subtests || {};
+  const tiles = [
+    sc.cpu_single ? { label: L("modeSingle"), value: sc.cpu_single } : null,
+    sc.cpu_multi ? { label: L("modeMulti"), value: sc.cpu_multi, sub: smpRatio ? `SMP ${smpRatio}×` : "" } : null,
+    sc.memory ? { label: L("modeMemory"), value: sc.memory, sub: subs.mem_seq_read ? `${subs.mem_seq_read.value} GB/s` : "" } : null,
+    sc.gpu ? { label: L("modeGpu"), value: sc.gpu } : null,
+    sc.npu ? { label: L("modeNpu"), value: sc.npu, sub: subs.npu_llm_decode ? `${Math.round(subs.npu_llm_decode.value)} Tok/s` : "" } : null,
+  ].filter(Boolean);
+
+  return {
+    runId: run.id,
+    timestamp: run.created_at,
+    benchVersion: run.bench_version || BENCH_VERSION,
+    verified: Boolean(run.verified_hw),
+    deviceTitle: run.author?.board_repo ? `${run.author.board_repo.split("/").pop()} · ${localizedDevice(run.device)}` : localizedDevice(run.device),
+    socId,
+    socLabel: socName !== socId ? `${socName}` : socId,
+    osLabel: run.os ? `${run.os.family || ""}${run.os.version ? ` ${run.os.version}` : ""}`.trim() : "",
+    coresRamLabel: run.device ? `${run.device.cpu_cores || "?"}T · ${Math.round((run.device.ram_mb || 0) / 1024)}G` : "",
+    gpuLabel: run.device?.gpu_backend || "",
+    author: run.author?.login || "",
+    primaryLabel: sc.overall ? L("modeOverall") : L(modeMeta.key),
+    primaryScore,
+    smpRatio,
+    adaptPct: run.adaptation ? run.adaptation.score : null,
+    vsBaseline,
+    tiles,
+    scores: sc,
+    subtestCount: Object.keys(subs).length,
+  };
 }
 
 function renderAdaptationGrid(adaptation) {
@@ -991,7 +1208,9 @@ function renderStudioBody() {
     const subEntries = Object.entries(sc.subtests || {});
     const maxSub = Math.max(1, ...subEntries.map(([, v]) => v.score || 0));
 
+    const smpRatioLive = sc.cpu_single && sc.cpu_multi ? (sc.cpu_multi / sc.cpu_single).toFixed(2) : "";
     const multiSub = [
+      smpRatioLive ? `SMP ${smpRatioLive}×` : "",
       diag.thermalStabilityPct ? `${L("stabilityLabel")} ${diag.thermalStabilityPct}%` : "",
       diag.schedulerBalancePct ? `${state.lang === "zh" ? "均衡" : "Bal"} ${diag.schedulerBalancePct}%` : "",
     ].filter(Boolean).join(" · ");
@@ -1016,24 +1235,27 @@ function renderStudioBody() {
             { id: "npu_webgpu_fp16_gemm", label: "FP16 GEMM", val: sc.subtests?.npu_webgpu_fp16_gemm?.score, sub: sc.subtests?.npu_webgpu_fp16_gemm ? `${sc.subtests.npu_webgpu_fp16_gemm.value} ${sc.subtests.npu_webgpu_fp16_gemm.unit}` : "" },
             { id: "npu_webgpu_int8_dp4a", label: "INT8 MAC", val: sc.subtests?.npu_webgpu_int8_dp4a?.score, sub: sc.subtests?.npu_webgpu_int8_dp4a ? `${sc.subtests.npu_webgpu_int8_dp4a.value} ${sc.subtests.npu_webgpu_int8_dp4a.unit}` : "" },
             { id: "npu_webgpu_attention", label: "Attn / GELU", val: sc.subtests?.npu_webgpu_attention?.score, sub: sc.subtests?.npu_webgpu_attention ? `${sc.subtests.npu_webgpu_attention.value} ${sc.subtests.npu_webgpu_attention.unit}` : "" },
+            { id: "npu_llm_decode", label: "LLM Q4", val: sc.subtests?.npu_llm_decode?.score, sub: sc.subtests?.npu_llm_decode ? `${sc.subtests.npu_llm_decode.value} ${sc.subtests.npu_llm_decode.unit}` : "" },
             { id: "npu_cpu_int8_wasm", label: "CPU INT8", val: sc.subtests?.npu_cpu_int8_wasm?.score, sub: sc.subtests?.npu_cpu_int8_wasm ? `${sc.subtests.npu_cpu_int8_wasm.value} GOPS` : "" },
           ].filter((c) => c.val !== null && c.val !== undefined)
       : [
           { id: "cpu_single", label: L("modeSingle"), val: sc.cpu_single },
           { id: "cpu_multi", label: L("modeMulti"), val: sc.cpu_multi, sub: multiSub },
           { id: "memory", label: L("modeMemory"), val: sc.memory, sub: sc.subtests?.mem_seq_read ? `Read ${sc.subtests.mem_seq_read.value} GB/s` : "" },
-          { id: "gpu", label: L("modeGpu"), val: sc.gpu, sub: sc.subtests?.gpu_raymarch_3d ? `3D ${sc.subtests.gpu_raymarch_3d.value} FPS` : "" },
+          { id: "gpu", label: L("modeGpu"), val: sc.gpu, sub: sc.subtests?.gpu_bloom_postfx ? `HDR ${sc.subtests.gpu_bloom_postfx.value} FPS` : (sc.subtests?.gpu_raymarch_3d ? `3D ${sc.subtests.gpu_raymarch_3d.value} FPS` : "") },
           {
             id: "npu",
             label: L("modeNpu"),
             val: sc.npu,
-            sub: sc.subtests?.npu_webnn_infer
-              ? `${sc.subtests.npu_webnn_infer.value} ${sc.subtests.npu_webnn_infer.unit}`
-              : sc.subtests?.npu_webgpu_fp16_gemm
-                ? `${sc.subtests.npu_webgpu_fp16_gemm.value} ${sc.subtests.npu_webgpu_fp16_gemm.unit}`
-                : sc.subtests?.npu_cpu_int8_wasm
-                  ? `CPU INT8 ${sc.subtests.npu_cpu_int8_wasm.value} GOPS`
-                  : "",
+            sub: sc.subtests?.npu_llm_decode
+              ? `LLM ${Math.round(sc.subtests.npu_llm_decode.value)} Tok/s`
+              : sc.subtests?.npu_webnn_infer
+                ? `${sc.subtests.npu_webnn_infer.value} ${sc.subtests.npu_webnn_infer.unit}`
+                : sc.subtests?.npu_webgpu_fp16_gemm
+                  ? `${sc.subtests.npu_webgpu_fp16_gemm.value} ${sc.subtests.npu_webgpu_fp16_gemm.unit}`
+                  : sc.subtests?.npu_cpu_int8_wasm
+                    ? `CPU INT8 ${sc.subtests.npu_cpu_int8_wasm.value} GOPS`
+                    : "",
           },
         ].filter((c) => c.val !== null && c.val !== undefined);
 
@@ -1059,6 +1281,8 @@ function renderStudioBody() {
             )
             .join("")}
         </div>
+
+        ${state.selectedMode !== "extreme" ? renderReferenceBaselineHtml(state.selectedMode, primaryVal, state.detected?.resolution?.soc_id !== "UNKNOWN" ? state.detected?.resolution?.soc_id : (state.lang === "zh" ? "本次实测" : "This Run"), state.lang) : ""}
 
         ${diag.sustainedWaves?.length ? renderWaveStripHtml(diag.sustainedWaves, diag.thermalStabilityPct, diag.schedulerBalancePct) : ""}
 
@@ -1114,6 +1338,7 @@ function renderStudioBody() {
             return `<span class="repo-pill">${escapeHtml(active.repo_name)} · ${escapeHtml(active.board)}</span>`;
           })()}
           <button type="button" class="btn btn-primary" id="btn-publish-run">${L("publishBtn")}</button>
+          <button type="button" class="btn" id="btn-export-live-card">${state.lang === "zh" ? "生成跑分图卡" : "Save Score Card"}</button>
           <button type="button" class="btn" id="btn-rerun-bench">${L("rerunBtn")}</button>
         </div>
 
@@ -1581,12 +1806,12 @@ function renderLeaderboardRows() {
                     }
                     ${
                       item.author?.board_repo
-                        ? `<a href="${escapeHtml(item.author.board_repo_url || `https://github.com/${item.author.board_repo}`)}" target="_blank" rel="noopener" class="repo-inline" onclick="event.stopPropagation()" title="${escapeHtml(item.author.board_repo)}">${escapeHtml(item.author.board_repo.split("/").pop())} <span style="color:var(--text-muted)">/</span> ${escapeHtml(item.author.adapted_board || item.device.board)}</a>`
+                        ? `<a href="${escapeHtml(item.author.board_repo_url || `https://github.com/${item.author.board_repo}`)}" target="_blank" rel="noopener" class="repo-inline" title="${escapeHtml(item.author.board_repo)}">${escapeHtml(item.author.board_repo.split("/").pop())} <span style="color:var(--text-muted)">/</span> ${escapeHtml(item.author.adapted_board || item.device.board)}</a>`
                         : `<span class="device-title">${escapeHtml(localizedDevice(item.device))}</span>`
                     }
                     ${
                       item.author?.login
-                        ? `<a href="${escapeHtml(item.author.profile_url || `https://github.com/${item.author.login}`)}" target="_blank" rel="noopener" class="author-inline" onclick="event.stopPropagation()">${item.author.avatar_url ? `<img src="${escapeHtml(item.author.avatar_url)}" alt="" />` : ""}<span>@${escapeHtml(item.author.login)}</span></a>`
+                        ? `<a href="${escapeHtml(item.author.profile_url || `https://github.com/${item.author.login}`)}" target="_blank" rel="noopener" class="author-inline">${item.author.avatar_url ? `<img src="${escapeHtml(item.author.avatar_url)}" alt="" />` : ""}<span>@${escapeHtml(item.author.login)}</span></a>`
                         : ""
                     }
                   </div>
@@ -1805,6 +2030,20 @@ function render() {
     </section>
 
     <section class="card">
+      ${
+        state.compareRun
+          ? `
+            <div class="compare-active-bar">
+              <div class="compare-active-left">
+                <span class="compare-dot"></span>
+                <span>${state.lang === "zh" ? "对比基准：" : "Pinned Baseline:"}</span>
+                <strong>${escapeHtml(state.compareRun.label)}</strong>
+                <span class="mono" style="color:var(--text-muted)">(${state.lang === "zh" ? "点击任意成绩查看双机六维雷达与百分比差距" : "Click any run to compare radar & % deltas"})</span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-compare-bar">${state.lang === "zh" ? "清除对比" : "Clear"}</button>
+            </div>`
+          : ""
+      }
       <div class="board-head" style="padding:12px 18px">
         <div class="board-head-top">
           <div class="os-pills">
@@ -1918,7 +2157,10 @@ function bindBoardRows() {
   const wrap = appEl.querySelector("#board-table-wrap");
   if (!wrap) return;
   wrap.querySelectorAll("[data-open-modal]").forEach((row) => {
-    row.addEventListener("click", () => openRunModal(row.dataset.openModal));
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("a")) return;
+      openRunModal(row.dataset.openModal);
+    });
   });
   appEl.querySelectorAll("#aa-chart-slot [data-open-modal]").forEach((row) => {
     row.addEventListener("click", () => openRunModal(row.dataset.openModal));
@@ -2104,6 +2346,18 @@ function bindEvents() {
   });
 
   appEl.querySelector("#btn-publish-run")?.addEventListener("click", publishResult);
+  appEl.querySelector("#btn-export-live-card")?.addEventListener("click", async () => {
+    try {
+      const fn = await exportScoreCardPng(buildScoreCardPayloadFromLive(), state.lang);
+      showToast(state.lang === "zh" ? `已导出图卡 ${fn}` : `Saved ${fn}`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  appEl.querySelector("#btn-clear-compare-bar")?.addEventListener("click", () => {
+    state.compareRun = null;
+    render();
+  });
 
   appEl.querySelectorAll("[data-board-scope]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2416,12 +2670,16 @@ async function openRunModal(runId) {
   `;
   try {
     const [run, stats] = await Promise.all([api.getRun(runId), api.getStats()]);
+    const cmp = state.compareRun && state.compareRun.id !== run.id ? state.compareRun : null;
+    const isPinnedSelf = Boolean(state.compareRun && state.compareRun.id === run.id);
+    const hasNpuAxis = Boolean(run.scores?.npu || cmp?.scores?.npu);
     const peaks = {
-      overall: stats.champions?.overall?.scores?.overall || run.scores.overall || 1,
-      cpu_single: stats.champions?.cpu_single?.scores?.cpu_single || run.scores.cpu_single || 1,
-      cpu_multi: stats.champions?.cpu_multi?.scores?.cpu_multi || run.scores.cpu_multi || 1,
-      memory: stats.champions?.memory?.scores?.memory || run.scores.memory || 1,
-      gpu: stats.champions?.gpu?.scores?.gpu || run.scores.gpu || 1,
+      overall: Math.max(1, stats.champions?.overall?.scores?.overall || 0, run.scores.overall || 0, cmp?.scores?.overall || 0),
+      cpu_single: Math.max(1, stats.champions?.cpu_single?.scores?.cpu_single || 0, run.scores.cpu_single || 0, cmp?.scores?.cpu_single || 0),
+      cpu_multi: Math.max(1, stats.champions?.cpu_multi?.scores?.cpu_multi || 0, run.scores.cpu_multi || 0, cmp?.scores?.cpu_multi || 0),
+      memory: Math.max(1, stats.champions?.memory?.scores?.memory || 0, run.scores.memory || 0, cmp?.scores?.memory || 0),
+      gpu: Math.max(1, stats.champions?.gpu?.scores?.gpu || 0, run.scores.gpu || 0, cmp?.scores?.gpu || 0),
+      npu: Math.max(1, stats.champions?.npu?.scores?.npu || 0, state.boardData?.max_scores?.npu || 0, run.scores.npu || 0, cmp?.scores?.npu || 0),
     };
     const radarVals = [
       (run.scores.overall || 0) / peaks.overall,
@@ -2429,13 +2687,44 @@ async function openRunModal(runId) {
       (run.scores.cpu_multi || 0) / peaks.cpu_multi,
       (run.scores.memory || 0) / peaks.memory,
       (run.scores.gpu || 0) / peaks.gpu,
+      ...(hasNpuAxis ? [(run.scores.npu || 0) / peaks.npu] : []),
     ];
+    const radarLabels = [
+      L("modeOverall"),
+      L("colSingle"),
+      L("colMulti"),
+      L("colMemory"),
+      L("colGpu"),
+      ...(hasNpuAxis ? [L("colNpu")] : []),
+    ];
+    const curShortLabel = run.author?.board_repo
+      ? run.author.board_repo.split("/").pop()
+      : (run.soc?.id && run.soc.id !== "UNKNOWN" ? run.soc.id : localizedDevice(run.device));
+    const radarSeries = [{ label: curShortLabel, values: radarVals }];
+    if (cmp) {
+      radarSeries.push({
+        label: cmp.label,
+        values: [
+          (cmp.scores.overall || 0) / peaks.overall,
+          (cmp.scores.cpu_single || 0) / peaks.cpu_single,
+          (cmp.scores.cpu_multi || 0) / peaks.cpu_multi,
+          (cmp.scores.memory || 0) / peaks.memory,
+          (cmp.scores.gpu || 0) / peaks.gpu,
+          ...(hasNpuAxis ? [(cmp.scores.npu || 0) / peaks.npu] : []),
+        ],
+      });
+    }
+    const smpRatio = run.scores?.cpu_single && run.scores?.cpu_multi
+      ? (run.scores.cpu_multi / run.scores.cpu_single).toFixed(2)
+      : "";
     const subtests = Object.entries(run.subtests || {});
     const maxSub = Math.max(1, ...subtests.map(([, v]) => v.score || 0));
     const compatList = run.hardware?.dt_compatible || [];
     const spoofed = run.resolution?.spoofed_apple_board || "";
     const caps = run.hardware?.capabilities || {};
     const cs = caps.diagnostics?.cacheStaircase;
+    const refMode = run.scores?.overall ? "overall" : (run.mode || "overall");
+    const refVal = run.scores?.overall || run.scores?.[refMode] || 0;
 
     modalRoot.innerHTML = `
       <div class="modal-backdrop" id="modal-backdrop">
@@ -2465,11 +2754,32 @@ async function openRunModal(runId) {
               </div>
               <div class="device-meta" style="margin-top:6px">
                 ${renderRowMetaLine(run, state.boardData?.current_version || BENCH_VERSION)}
+                ${smpRatio ? `<span class="meta-sep">·</span><span class="mono" style="font-size:11.5px;color:var(--accent-blue);font-weight:600">SMP ${smpRatio}×</span>` : ""}
                 ${run.soc?.method ? `<span class="meta-sep">·</span><span class="mono" style="font-size:11px;color:var(--text-muted)">${escapeHtml(run.soc.method)}</span>` : ""}
               </div>
             </div>
-            <button type="button" class="modal-close" id="modal-close-btn" aria-label="Close">×</button>
+            <div class="modal-head-actions">
+              <button type="button" class="btn btn-ghost btn-sm ${isPinnedSelf ? "is-pinned" : ""}" id="modal-pin-compare-btn">
+                ${
+                  isPinnedSelf
+                    ? (state.lang === "zh" ? "✓ 已设为基准" : "✓ Pinned")
+                    : (state.lang === "zh" ? "设为对比基准" : "Pin to Compare")
+                }
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" id="modal-export-card-btn">${state.lang === "zh" ? "生成跑分图卡" : "Score Card"}</button>
+              <button type="button" class="modal-close" id="modal-close-btn" aria-label="Close">×</button>
+            </div>
           </div>
+
+          ${
+            cmp
+              ? `
+                <div class="compare-modal-banner">
+                  <span>${state.lang === "zh" ? `正在与基准对比：` : `Comparing vs baseline: `}<strong>${escapeHtml(cmp.label)}</strong></span>
+                  <button type="button" class="btn btn-ghost btn-sm" id="modal-clear-compare-btn">${state.lang === "zh" ? "取消对比" : "Clear"}</button>
+                </div>`
+              : ""
+          }
 
           ${
             run.integrity_status === "flagged"
@@ -2500,15 +2810,17 @@ async function openRunModal(runId) {
                     ${run.scores.gpu ? `<div class="result-mini-card"><div class="result-mini-k">${L("modeGpu")}</div><div class="result-mini-v num">${fmtNum(run.scores.gpu)}</div></div>` : ""}
                   `
                   : `
-                  <div class="result-mini-card"><div class="result-mini-k">${L("modeOverall")}</div><div class="result-mini-v num">${fmtNum(run.scores.overall)}</div></div>
-                  <div class="result-mini-card"><div class="result-mini-k">${L("modeSingle")}</div><div class="result-mini-v num">${fmtNum(run.scores.cpu_single)}</div></div>
-                  <div class="result-mini-card"><div class="result-mini-k">${L("modeMulti")}</div><div class="result-mini-v num">${fmtNum(run.scores.cpu_multi)}</div></div>
-                  <div class="result-mini-card"><div class="result-mini-k">${L("modeMemory")}</div><div class="result-mini-v num">${fmtNum(run.scores.memory)}</div></div>
-                  <div class="result-mini-card"><div class="result-mini-k">${L("modeGpu")}</div><div class="result-mini-v num">${fmtNum(run.scores.gpu)}</div></div>
-                  ${run.scores.npu ? `<div class="result-mini-card"><div class="result-mini-k">${L("modeNpu")}</div><div class="result-mini-v num">${fmtNum(run.scores.npu)}</div></div>` : ""}
+                  <div class="result-mini-card"><div class="result-mini-k">${L("modeOverall")} ${cmp ? deltaBadgeHtml(run.scores.overall, cmp.scores.overall) : ""}</div><div class="result-mini-v num">${fmtNum(run.scores.overall)}</div></div>
+                  <div class="result-mini-card"><div class="result-mini-k">${L("modeSingle")} ${cmp ? deltaBadgeHtml(run.scores.cpu_single, cmp.scores.cpu_single) : ""}</div><div class="result-mini-v num">${fmtNum(run.scores.cpu_single)}</div></div>
+                  <div class="result-mini-card"><div class="result-mini-k">${L("modeMulti")} ${cmp ? deltaBadgeHtml(run.scores.cpu_multi, cmp.scores.cpu_multi) : ""}</div><div class="result-mini-v num">${fmtNum(run.scores.cpu_multi)}</div>${smpRatio ? `<div class="result-mini-sub mono">SMP ${smpRatio}×</div>` : ""}</div>
+                  <div class="result-mini-card"><div class="result-mini-k">${L("modeMemory")} ${cmp ? deltaBadgeHtml(run.scores.memory, cmp.scores.memory) : ""}</div><div class="result-mini-v num">${fmtNum(run.scores.memory)}</div></div>
+                  <div class="result-mini-card"><div class="result-mini-k">${L("modeGpu")} ${cmp ? deltaBadgeHtml(run.scores.gpu, cmp.scores.gpu) : ""}</div><div class="result-mini-v num">${fmtNum(run.scores.gpu)}</div></div>
+                  ${run.scores.npu ? `<div class="result-mini-card"><div class="result-mini-k">${L("modeNpu")} ${cmp ? deltaBadgeHtml(run.scores.npu, cmp.scores.npu) : ""}</div><div class="result-mini-v num">${fmtNum(run.scores.npu)}</div></div>` : ""}
                 `
             }
           </div>
+
+          ${refMode !== "extreme" && refVal ? `<div style="margin-bottom:16px">${renderReferenceBaselineHtml(refMode, refVal, curShortLabel, state.lang)}</div>` : ""}
 
           <div style="margin-bottom:16px">${renderAdaptationGrid(run.adaptation)}</div>
 
@@ -2520,11 +2832,8 @@ async function openRunModal(runId) {
 
           <div class="grid-2" style="margin-bottom:16px">
             <div>
-              <div class="field-label">${L("modalRadar")}</div>
-              ${renderRadarSvg(
-                [{ label: run.soc.id, values: radarVals }],
-                [L("modeOverall"), L("colSingle"), L("colMulti"), L("colMemory"), L("colGpu")]
-              )}
+              <div class="field-label">${hasNpuAxis ? (state.lang === "zh" ? "六维算力雷达" : "6-Axis Radar") : L("modalRadar")}</div>
+              ${renderRadarSvg(radarSeries, radarLabels)}
             </div>
             <div>
               <div class="field-label">${L("modalSubtests")} (${subtests.length})</div>
@@ -2534,12 +2843,13 @@ async function openRunModal(runId) {
                     ? subtests
                         .map(([k, v]) => {
                           const pct = Math.max(8, Math.round((v.score / maxSub) * 100));
+                          const cmpSub = cmp?.subtests?.[k]?.score;
                           return `
                             <div class="subtest-row">
                               <span style="color:var(--text-secondary)">${escapeHtml(SUBTEST_LABELS[k] || k)}</span>
                               <div class="score-track"><div class="score-fill" style="width:${pct}%"></div></div>
                               <span class="subtest-raw mono num" style="text-align:right;color:var(--text-muted)">${escapeHtml(v.value)} ${escapeHtml(v.unit)}</span>
-                              <strong class="num" style="text-align:right">${fmtNum(v.score)}</strong>
+                              <strong class="num" style="text-align:right">${fmtNum(v.score)}${cmpSub ? ` ${deltaBadgeHtml(v.score, cmpSub)}` : ""}</strong>
                             </div>`;
                         })
                         .join("")
@@ -2595,6 +2905,35 @@ async function openRunModal(runId) {
     modalRoot.querySelector("#modal-close-btn")?.addEventListener("click", close);
     modalRoot.querySelector("#modal-backdrop")?.addEventListener("click", (e) => {
       if (e.target.id === "modal-backdrop") close();
+    });
+    modalRoot.querySelector("#modal-pin-compare-btn")?.addEventListener("click", () => {
+      if (state.compareRun && state.compareRun.id === run.id) {
+        state.compareRun = null;
+        showToast(state.lang === "zh" ? "已取消对比基准" : "Cleared pinned baseline");
+      } else {
+        state.compareRun = {
+          id: run.id,
+          label: `${curShortLabel}${run.author?.login ? ` (@${run.author.login})` : ""}`,
+          scores: { ...(run.scores || {}) },
+          subtests: { ...(run.subtests || {}) },
+        };
+        showToast(state.lang === "zh" ? `已设为对比基准：${curShortLabel}，点开其他成绩即可对比` : `Pinned ${curShortLabel} for comparison`);
+      }
+      render();
+      openRunModal(run.id);
+    });
+    modalRoot.querySelector("#modal-clear-compare-btn")?.addEventListener("click", () => {
+      state.compareRun = null;
+      render();
+      openRunModal(run.id);
+    });
+    modalRoot.querySelector("#modal-export-card-btn")?.addEventListener("click", async () => {
+      try {
+        const fn = await exportScoreCardPng(buildScoreCardPayloadFromRun(run), state.lang);
+        showToast(state.lang === "zh" ? `已导出图卡 ${fn}` : `Saved ${fn}`);
+      } catch (err) {
+        showToast(err.message);
+      }
     });
   } catch (err) {
     modalRoot.innerHTML = "";

@@ -81,7 +81,7 @@ class BenchmarkScores(BaseModel):
 class SubmissionCreate(BaseModel):
     schema_version: Literal["1.0"] = "1.0"
     mode: RunMode = "overall"
-    client_version: str = Field(default="web-2.4", min_length=1, max_length=32)
+    client_version: str = Field(default="web-2.5", min_length=1, max_length=32)
     submitter: str = Field(default="anonymous", max_length=64)
     board_repo: str = Field(default="", max_length=160)
     board_name: str = Field(default="", max_length=64)

@@ -161,18 +161,39 @@ static double bench_commoncrypto_mbps(double target_sec) {
 }
 
 // ---- 3. Memory Bandwidth & Pointer-Chasing Latency ----
+static volatile uint64_t g_mem_bw_sink = 0;
+
 static double bench_mem_bw_gbs(double target_sec) {
     const size_t SZ = 64 * 1024 * 1024;
     uint8_t *src = (uint8_t *)malloc(SZ);
     uint8_t *dst = (uint8_t *)malloc(SZ);
+    if (!src || !dst) {
+        free(src); free(dst);
+        return 0.0;
+    }
     memset(src, 0x33, SZ);
+    memset(dst, 0x11, SZ);
+    for (size_t i = 0; i < SZ; i += 4096) {
+        src[i] = (uint8_t)((i >> 12) ^ 0x5au);
+    }
     double start = now_sec();
     uint64_t bytes = 0;
+    size_t step = 0;
     while (now_sec() - start < target_sec) {
         memcpy(dst, src, SZ);
+#if defined(__clang__) || defined(__GNUC__)
+        __asm__ volatile("" : : "r"(dst), "r"(src) : "memory");
+#endif
+        // Feed destination back into source across pages so Clang -O2/-O3/LTO cannot dead-store-eliminate memcpy
+        size_t probe = (step * 4099u) & (SZ - 1);
+        src[(step * 64u) & (SZ - 1)] ^= (uint8_t)(dst[probe] + 1u);
         bytes += SZ * 2ULL;
+        step++;
     }
     double elapsed = fmax(0.05, now_sec() - start);
+    uint64_t acc = 0;
+    for (size_t i = 0; i < SZ; i += 4096) acc += dst[i];
+    g_mem_bw_sink ^= acc;
     free(src); free(dst);
     return ((double)bytes / 1e9) / elapsed;
 }
@@ -886,7 +907,7 @@ int main(int argc, const char *argv[]) {
             NSMutableDictionary *payload = [@{
                 @"schema_version": @"1.0",
                 @"mode": @"npu",
-                @"client_version": @"native-apple-2.4",
+                @"client_version": @"native-apple-2.5",
                 @"submitter": @"github-authenticated",
                 @"notes": [NSString stringWithFormat:@"Native NPU/ANE · simdgroup_matrix=%@",
                            [npuRes[@"simdgroup_matrix_ok"] boolValue] ? @"OK" : @"NO"],
@@ -1025,7 +1046,7 @@ int main(int argc, const char *argv[]) {
         NSMutableDictionary *payload = [@{
             @"schema_version": @"1.0",
             @"mode": @"overall",
-            @"client_version": @"native-apple-2.4",
+            @"client_version": @"native-apple-2.5",
             @"submitter": @"github-authenticated",
             @"notes": [NSString stringWithFormat:@"Native Metal/Accelerate/VideoToolbox/ANE · IOSurface=%@",
                        [metal[@"iosurface_ok"] boolValue] ? @"OK" : @"N/A"],

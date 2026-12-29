@@ -13,8 +13,8 @@
  *      2048x2048 Mipmap Texture Fillrate, WebGPU WGSL Compute Shader (when supported)
  */
 
-export const BENCH_VERSION = "v2.4";
-export const BENCH_CLIENT_VERSION = "web-2.4";
+export const BENCH_VERSION = "v2.5";
+export const BENCH_CLIENT_VERSION = "web-2.5";
 
 const WORKER_SOURCE = `
 // ---- Tiny programmatic WASM encoder so bytecode is guaranteed valid ----
@@ -84,6 +84,70 @@ function getWasmBench() {
     cachedWasmBench = null;
   }
   return cachedWasmBench;
+}
+
+function f32Bytes(val) {
+  const b = new ArrayBuffer(4);
+  new DataView(b).setFloat32(0, val, true);
+  return Array.from(new Uint8Array(b));
+}
+function v128ConstF32(x0, x1, x2, x3) {
+  return [0xfd, ...uleb(12), ...f32Bytes(x0), ...f32Bytes(x1), ...f32Bytes(x2), ...f32Bytes(x3)];
+}
+function buildWasmSimd128Module() {
+  const typeSec = section(1, [1, 0x60, 1, 0x7f, 1, 0x7d]);
+  const funcSec = section(3, [1, 0]);
+  const expName = [0x73, 0x69, 0x6d, 0x64]; // "simd"
+  const exportSec = section(7, [1, expName.length, ...expName, 0x00, 0]);
+  const F32X4_ADD = [0xfd, ...uleb(228)];
+  const F32X4_SUB = [0xfd, ...uleb(229)];
+  const F32X4_MUL = [0xfd, ...uleb(230)];
+  const F32X4_LANE = (ln) => [0xfd, ...uleb(31), ln];
+  const body = [
+    2, 1, 0x7f, 7, 0x7b,
+    ...v128ConstF32(1.1, 1.2, 1.3, 1.4), 0x21, 2,
+    ...v128ConstF32(0.7, 0.8, 0.9, 1.0), 0x21, 3,
+    ...v128ConstF32(1.5, 0.6, 1.1, 0.9), 0x21, 4,
+    ...v128ConstF32(0.4, 1.3, 0.8, 1.2), 0x21, 5,
+    ...v128ConstF32(0.99993, 0.99997, 0.99991, 0.99995), 0x21, 6,
+    ...v128ConstF32(0.00013, 0.00017, 0.00011, 0.00019), 0x21, 7,
+    ...v128ConstF32(0.49995, 0.50002, 0.49997, 0.50001), 0x21, 8,
+    0x03, 0x40,
+      0x20, 2, 0x20, 6, ...F32X4_MUL, 0x20, 7, ...F32X4_ADD, 0x21, 2,
+      0x20, 3, 0x20, 6, ...F32X4_MUL, 0x20, 7, ...F32X4_SUB, 0x21, 3,
+      0x20, 4, 0x20, 6, ...F32X4_MUL, 0x20, 7, ...F32X4_ADD, 0x21, 4,
+      0x20, 5, 0x20, 6, ...F32X4_MUL, 0x20, 7, ...F32X4_SUB, 0x21, 5,
+      0x20, 2, 0x20, 3, ...F32X4_ADD, 0x20, 8, ...F32X4_MUL, 0x21, 2,
+      0x20, 4, 0x20, 5, ...F32X4_ADD, 0x20, 8, ...F32X4_MUL, 0x21, 4,
+      0x20, 1, 0x41, 1, 0x6a, 0x22, 1,
+      0x20, 0, 0x49,
+      0x0d, 0,
+    0x0b,
+    0x20, 2, 0x20, 3, ...F32X4_ADD, 0x20, 4, ...F32X4_ADD, 0x20, 5, ...F32X4_ADD, 0x22, 2,
+    ...F32X4_LANE(0),
+    0x20, 2, ...F32X4_LANE(1), 0x92,
+    0x0b
+  ];
+  const codeEntry = [...uleb(body.length), ...body];
+  const codeSec = section(10, [1, ...codeEntry]);
+  return new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...typeSec, ...funcSec, ...exportSec, ...codeSec]);
+}
+
+let cachedWasmSimd = undefined;
+function getWasmSimd128() {
+  if (cachedWasmSimd !== undefined) return cachedWasmSimd;
+  try {
+    const bytes = buildWasmSimd128Module();
+    if (!WebAssembly.validate(bytes)) {
+      cachedWasmSimd = null;
+      return null;
+    }
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+    cachedWasmSimd = inst.exports.simd;
+  } catch {
+    cachedWasmSimd = null;
+  }
+  return cachedWasmSimd;
 }
 
 // 1. Segmented Prime Sieve + Integer Branching
@@ -506,13 +570,510 @@ async function benchExtremeWasmCrypto(durationMs) {
   return { gops: (units / 1000) / sec, checksum: acc };
 }
 
+// ---- v2.5 Geekbench 7-Class Real-World & Micro-Architectural Kernels ----
+function benchWasmSimd128(durationMs) {
+  const fn = getWasmSimd128();
+  const start = performance.now();
+  let iters = 0, sink = 0;
+  const BATCH = 500000;
+  if (fn) {
+    while (performance.now() - start < durationMs) {
+      sink += fn(BATCH);
+      iters += BATCH;
+    }
+  } else {
+    const v = new Float32Array([1.1, 1.2, 1.3, 1.4, 0.7, 0.8, 0.9, 1.0, 1.5, 0.6, 1.1, 0.9, 0.4, 1.3, 0.8, 1.2]);
+    while (performance.now() - start < durationMs) {
+      for (let i = 0; i < 60000; i++) {
+        for (let c = 0; c < 4; c++) {
+          v[c] = (v[c] * 0.99993 + 0.00013 + (v[c + 4] * 0.99993 - 0.00013)) * 0.5;
+          v[c + 8] = (v[c + 8] * 0.99991 + 0.00011 + (v[c + 12] * 0.99991 - 0.00011)) * 0.5;
+        }
+      }
+      sink += v[0] + v[8];
+      iters += 60000;
+    }
+  }
+  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  return { gflops: (iters * 48 / 1e9) / sec, usedSimd: Boolean(fn), checksum: sink };
+}
+
+let wqAstState = null;
+function ensureAstState() {
+  if (wqAstState) return wqAstState;
+  const snippets = [];
+  for (let s = 0; s < 32; s++) {
+    snippets.push(
+      "let x = " + (s + 3) + " * 4 + 12; " +
+      "let y = (x + " + (s * 2 + 5) + ") * 2 - (8 / 2); " +
+      "let z = y * 1 + 0 + ((x - 3) * (y & 15)); " +
+      "if (z > 20) { z = z + x * 3 - (4 * 5); } else { z = z + y * 2; } " +
+      "return z + x - y;"
+    );
+  }
+  wqAstState = {
+    srcText: snippets.join(" "),
+    tokType: new Int32Array(4096),
+    tokVal: new Int32Array(4096),
+    ast: new Int32Array(4096 * 4),
+    symVal: new Int32Array(64),
+  };
+  return wqAstState;
+}
+
+function runCompilerAstPass(st) {
+  const srcText = st.srcText;
+  const tokType = st.tokType, tokVal = st.tokVal, ast = st.ast, symVal = st.symVal;
+  let nt = 0;
+  const len = srcText.length;
+  for (let i = 0; i < len; ) {
+    const ch = srcText.charCodeAt(i);
+    if (ch <= 32) { i++; continue; }
+    if (ch >= 48 && ch <= 57) {
+      let v = 0;
+      while (i < len && srcText.charCodeAt(i) >= 48 && srcText.charCodeAt(i) <= 57) {
+        v = v * 10 + (srcText.charCodeAt(i++) - 48);
+      }
+      tokType[nt] = 1; tokVal[nt++] = v;
+    } else if ((ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90)) {
+      let h = 2166136261 | 0, l = 0;
+      const p0 = i;
+      while (i < len) {
+        const c = srcText.charCodeAt(i);
+        if ((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95) {
+          h = Math.imul(h ^ c, 16777619); i++; l++;
+        } else break;
+      }
+      const w0 = srcText.charCodeAt(p0);
+      if (l === 3 && w0 === 108 && srcText.charCodeAt(p0 + 1) === 101) tokType[nt] = 4;
+      else if (l === 2 && w0 === 105 && srcText.charCodeAt(p0 + 1) === 102) tokType[nt] = 5;
+      else if (l === 4 && w0 === 101 && srcText.charCodeAt(p0 + 1) === 108) tokType[nt] = 6;
+      else if (l === 6 && w0 === 114 && srcText.charCodeAt(p0 + 1) === 101) tokType[nt] = 7;
+      else tokType[nt] = 2;
+      tokVal[nt++] = h & 63;
+    } else {
+      tokType[nt] = 3; tokVal[nt++] = ch; i++;
+    }
+  }
+  let pos = 0, nn = 0;
+  const alloc = (k, a, b, c) => {
+    const id = nn++, o = id << 2;
+    ast[o] = k; ast[o + 1] = a; ast[o + 2] = b; ast[o + 3] = c;
+    return id;
+  };
+  const parsePrimary = () => {
+    const t = tokType[pos], v = tokVal[pos];
+    if (t === 1) { pos++; return alloc(1, v, 0, 0); }
+    if (t === 2) { pos++; return alloc(2, v, 0, 0); }
+    if (t === 3 && v === 40) { pos++; const e = parseExpr(); if (tokVal[pos] === 41) pos++; return e; }
+    pos++; return alloc(1, 0, 0, 0);
+  };
+  const parseMul = () => {
+    let left = parsePrimary();
+    while (pos < nt && tokType[pos] === 3 && (tokVal[pos] === 42 || tokVal[pos] === 47 || tokVal[pos] === 38)) {
+      const op = tokVal[pos++];
+      left = alloc(3, op, left, parsePrimary());
+    }
+    return left;
+  };
+  const parseAdd = () => {
+    let left = parseMul();
+    while (pos < nt && tokType[pos] === 3 && (tokVal[pos] === 43 || tokVal[pos] === 45)) {
+      const op = tokVal[pos++];
+      left = alloc(3, op, left, parseMul());
+    }
+    return left;
+  };
+  const parseExpr = () => {
+    let left = parseAdd();
+    if (pos < nt && tokType[pos] === 3 && tokVal[pos] === 62) {
+      const op = tokVal[pos++];
+      left = alloc(3, op, left, parseAdd());
+    }
+    return left;
+  };
+  const roots = [];
+  while (pos < nt) {
+    const t = tokType[pos];
+    if (t === 4) {
+      pos++; const sym = tokVal[pos++]; if (tokVal[pos] === 61) pos++;
+      const e = parseExpr(); if (tokVal[pos] === 59) pos++;
+      roots.push(alloc(4, sym, e, 0));
+    } else if (t === 5) {
+      pos++; if (tokVal[pos] === 40) pos++;
+      const cond = parseExpr(); if (tokVal[pos] === 41) pos++;
+      if (tokVal[pos] === 123) pos++;
+      const symT = tokVal[pos++]; if (tokVal[pos] === 61) pos++;
+      const eT = parseExpr(); if (tokVal[pos] === 59) pos++;
+      if (tokVal[pos] === 125) pos++;
+      let eF = -1, symF = symT;
+      if (tokType[pos] === 6) {
+        pos++; if (tokVal[pos] === 123) pos++;
+        symF = tokVal[pos++]; if (tokVal[pos] === 61) pos++;
+        eF = parseExpr(); if (tokVal[pos] === 59) pos++;
+        if (tokVal[pos] === 125) pos++;
+      }
+      roots.push(alloc(5, cond, alloc(4, symT, eT, 0), eF >= 0 ? alloc(4, symF, eF, 0) : -1));
+    } else if (t === 7) {
+      pos++; const e = parseExpr(); if (tokVal[pos] === 59) pos++;
+      roots.push(alloc(6, e, 0, 0));
+    } else pos++;
+  }
+  for (let id = 0; id < nn; id++) {
+    const o = id << 2;
+    if (ast[o] === 3) {
+      const op = ast[o + 1], l = ast[o + 2] << 2, r = ast[o + 3] << 2;
+      if (ast[l] === 1 && ast[r] === 1) {
+        const lv = ast[l + 1], rv = ast[r + 1];
+        ast[o] = 1;
+        ast[o + 1] = op === 43 ? lv + rv : op === 45 ? lv - rv : op === 42 ? Math.imul(lv, rv) : op === 47 ? (rv ? (lv / rv) | 0 : 0) : op === 38 ? (lv & rv) : (lv > rv ? 1 : 0);
+      } else if ((op === 42 && ast[r] === 1 && ast[r + 1] === 1) || (op === 43 && ast[r] === 1 && ast[r + 1] === 0)) {
+        ast[o] = ast[l]; ast[o + 1] = ast[l + 1]; ast[o + 2] = ast[l + 2]; ast[o + 3] = ast[l + 3];
+      }
+    }
+  }
+  symVal.fill(0);
+  const evalNode = (id) => {
+    if (id < 0) return 0;
+    const o = id << 2, k = ast[o];
+    if (k === 1) return ast[o + 1];
+    if (k === 2) return symVal[ast[o + 1] & 63];
+    if (k === 3) {
+      const op = ast[o + 1], lv = evalNode(ast[o + 2]), rv = evalNode(ast[o + 3]);
+      return op === 43 ? (lv + rv) | 0 : op === 45 ? (lv - rv) | 0 : op === 42 ? Math.imul(lv, rv) : op === 47 ? (rv ? (lv / rv) | 0 : 0) : op === 38 ? (lv & rv) : (lv > rv ? 1 : 0);
+    }
+    if (k === 4) { const v = evalNode(ast[o + 2]); symVal[ast[o + 1] & 63] = v; return v; }
+    if (k === 5) return evalNode(ast[o + 1]) ? evalNode(ast[o + 2]) : evalNode(ast[o + 3]);
+    if (k === 6) return evalNode(ast[o + 1]);
+    return 0;
+  };
+  let cs = 0;
+  for (let r = 0; r < roots.length; r++) cs = (cs + evalNode(roots[r])) | 0;
+  return { nn, cs };
+}
+
+function benchCompilerAst(durationMs) {
+  const st = ensureAstState();
+  const start = performance.now();
+  let totalNodes = 0, checksum = 0;
+  while (performance.now() - start < durationMs) {
+    const r = runCompilerAstPass(st);
+    totalNodes += r.nn;
+    checksum = (checksum + r.cs) | 0;
+  }
+  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  return { mnodes: (totalNodes / 1e6) / sec, checksum };
+}
+
+let wqNavState = null;
+function ensureNavState() {
+  if (wqNavState) return wqNavState;
+  const W = 128, H = 128, N = W * H;
+  const cost = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const h = Math.imul(i ^ 0x9e3779b9, 1664525) >>> 0;
+    cost[i] = (h & 15) === 0 ? 9.5 : 1.0 + ((h >>> 4) & 7) * 0.18;
+  }
+  wqNavState = {
+    W, H, N, cost,
+    gScore: new Float32Array(N),
+    visitedGen: new Int32Array(N),
+    closedGen: new Int32Array(N),
+    heapNode: new Int32Array(N * 6),
+    heapPri: new Float32Array(N * 6),
+    gen: 1,
+  };
+  return wqNavState;
+}
+
+function runNavAstarRoute(st, routeSeed) {
+  const W = st.W, H = st.H, cost = st.cost;
+  const gScore = st.gScore, visitedGen = st.visitedGen, closedGen = st.closedGen;
+  const heapNode = st.heapNode, heapPri = st.heapPri;
+  const sIdx = (routeSeed * 97) & 2047;
+  const gx = (W - 1) - (sIdx & 31), gy = (H - 1) - ((sIdx >>> 5) & 31);
+  const goal = gy * W + gx;
+  if (st.gen > 0x7ffffff0) {
+    visitedGen.fill(0);
+    closedGen.fill(0);
+    st.gen = 1;
+  }
+  const curGen = ++st.gen;
+  let hSize = 0, expanded = 0, dist = 0;
+  const push = (node, pri) => {
+    let i = ++hSize;
+    while (i > 1) {
+      const p = i >>> 1;
+      if (heapPri[p] <= pri) break;
+      heapNode[i] = heapNode[p]; heapPri[i] = heapPri[p];
+      i = p;
+    }
+    heapNode[i] = node; heapPri[i] = pri;
+  };
+  const pop = () => {
+    const top = heapNode[1];
+    const lastN = heapNode[hSize], lastP = heapPri[hSize--];
+    let i = 1;
+    while ((i << 1) <= hSize) {
+      let c = i << 1;
+      if (c + 1 <= hSize && heapPri[c + 1] < heapPri[c]) c++;
+      if (lastP <= heapPri[c]) break;
+      heapNode[i] = heapNode[c]; heapPri[i] = heapPri[c];
+      i = c;
+    }
+    if (hSize >= 0) { heapNode[i] = lastN; heapPri[i] = lastP; }
+    return top;
+  };
+  visitedGen[sIdx] = curGen; gScore[sIdx] = 0; push(sIdx, 0);
+  while (hSize > 0) {
+    const u = pop();
+    if (closedGen[u] === curGen) continue;
+    closedGen[u] = curGen;
+    expanded++;
+    if (u === goal) { dist = gScore[u]; break; }
+    const ux = u & 127, uy = u >>> 7, gu = gScore[u];
+    for (let d = 0; d < 5; d++) {
+      const nx = d === 0 ? ux + 1 : d === 1 ? ux - 1 : d === 4 ? ux + 2 : ux;
+      const ny = d === 2 ? uy + 1 : d === 3 ? uy - 1 : d === 4 ? uy + 2 : uy;
+      if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+      const v = (ny << 7) | nx;
+      if (closedGen[v] === curGen) continue;
+      const ng = gu + (d === 4 ? cost[v] * 1.32 : cost[v]);
+      if (visitedGen[v] !== curGen || ng < gScore[v]) {
+        visitedGen[v] = curGen; gScore[v] = ng;
+        push(v, ng + (Math.abs(gx - nx) + Math.abs(gy - ny)) * 0.95);
+      }
+    }
+  }
+  return { expanded, dist };
+}
+
+function benchNavAstar(durationMs) {
+  const st = ensureNavState();
+  const start = performance.now();
+  let routes = 0, expanded = 0, sink = 0;
+  while (performance.now() - start < durationMs) {
+    const r = runNavAstarRoute(st, routes);
+    expanded += r.expanded;
+    sink += r.dist;
+    routes++;
+  }
+  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  return { mnodes: (expanded / 1e6) / sec, routesPerSec: routes / sec, checksum: sink };
+}
+
+let wqCvState = null;
+function ensureCvState() {
+  if (wqCvState) return wqCvState;
+  const W = 256, H = 256, N = W * H, FFT_N = 1024;
+  const img = new Float32Array(N), tmp = new Float32Array(N), edge = new Float32Array(N);
+  for (let i = 0; i < N; i++) img[i] = Math.sin(i * 0.037) * 128 + 128;
+  const re = new Float32Array(FFT_N), im = new Float32Array(FFT_N);
+  const cosTbl = new Float32Array(FFT_N / 2), sinTbl = new Float32Array(FFT_N / 2);
+  for (let i = 0; i < FFT_N / 2; i++) {
+    const ang = (-2 * Math.PI * i) / FFT_N;
+    cosTbl[i] = Math.cos(ang); sinTbl[i] = Math.sin(ang);
+  }
+  wqCvState = { W, H, N, FFT_N, img, tmp, edge, re, im, cosTbl, sinTbl, frame: 0 };
+  return wqCvState;
+}
+
+function runImageFftCvFrame(st) {
+  const W = st.W, H = st.H, N = st.N, FFT_N = st.FFT_N;
+  const img = st.img, tmp = st.tmp, edge = st.edge, re = st.re, im = st.im, cosTbl = st.cosTbl, sinTbl = st.sinTbl;
+  for (let y = 0; y < H; y++) {
+    const row = y * W;
+    for (let x = 2; x < W - 2; x++) {
+      const idx = row + x;
+      tmp[idx] = (img[idx - 2] + 4 * img[idx - 1] + 6 * img[idx] + 4 * img[idx + 1] + img[idx + 2]) * 0.0625;
+    }
+  }
+  for (let y = 1; y < H - 1; y++) {
+    const r0 = (y - 1) * W, r1 = y * W, r2 = (y + 1) * W;
+    for (let x = 1; x < W - 1; x++) {
+      const gx = -tmp[r0 + x - 1] + tmp[r0 + x + 1] - 2 * tmp[r1 + x - 1] + 2 * tmp[r1 + x + 1] - tmp[r2 + x - 1] + tmp[r2 + x + 1];
+      const gy = -tmp[r0 + x - 1] - 2 * tmp[r0 + x] - tmp[r0 + x + 1] + tmp[r2 + x - 1] + 2 * tmp[r2 + x] + tmp[r2 + x + 1];
+      edge[r1 + x] = Math.sqrt(gx * gx + gy * gy);
+    }
+  }
+  let sink = 0;
+  for (let blk = 0; blk < 16; blk++) {
+    const base = (blk * 4096) & (N - FFT_N);
+    for (let i = 0; i < FFT_N; i++) { re[i] = edge[base + i]; im[i] = 0; }
+    for (let i = 1, j = 0; i < FFT_N; i++) {
+      let bit = FFT_N >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) { const tr = re[i]; re[i] = re[j]; re[j] = tr; }
+    }
+    for (let len = 2; len <= FFT_N; len <<= 1) {
+      const half = len >> 1, step = FFT_N / len;
+      for (let i = 0; i < FFT_N; i += len) {
+        for (let j = 0; j < half; j++) {
+          const tw = j * step, wr = cosTbl[tw], wi = sinTbl[tw];
+          const uR = re[i + j], uI = im[i + j];
+          const vR = re[i + j + half] * wr - im[i + j + half] * wi;
+          const vI = re[i + j + half] * wi + im[i + j + half] * wr;
+          re[i + j] = uR + vR; im[i + j] = uI + vI;
+          re[i + j + half] = uR - vR; im[i + j + half] = uI - vI;
+        }
+      }
+    }
+    sink += re[1] + im[3];
+  }
+  img[((st.frame++) * 131) & (N - 1)] += 0.25;
+  return sink;
+}
+
+function benchImageFftCv(durationMs) {
+  const st = ensureCvState();
+  const start = performance.now();
+  let frames = 0, sink = 0;
+  while (performance.now() - start < durationMs) {
+    sink += runImageFftCvFrame(st);
+    frames++;
+  }
+  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  return { mpix: (frames * (st.N + 16 * st.FFT_N) / 1e6) / sec, checksum: sink };
+}
+
+function benchBtreeSqlite(durationMs) {
+  const ROWS = 65536, MASK = 131071;
+  const keys = new Int32Array(ROWS), vals = new Float64Array(ROWS), catCol = new Int32Array(ROWS);
+  const htKey = new Int32Array(MASK + 1), htSlot = new Int32Array(MASK + 1), sortedIdx = new Int32Array(4096);
+  for (let i = 0; i < ROWS; i++) {
+    keys[i] = ((Math.imul(i + 1, 2654435761) >>> 1) & 0x3fffffff) + 1;
+    vals[i] = ((i * 73) % 1000) * 0.125;
+    catCol[i] = i & 63;
+  }
+  const start = performance.now();
+  let ops = 0, rounds = 0, sink = 0;
+  while (performance.now() - start < durationMs) {
+    htKey.fill(0);
+    for (let i = 0; i < ROWS; i++) {
+      const k = keys[i];
+      let h = Math.imul(k, 2246822519) & MASK;
+      while (htKey[h] !== 0) h = (h + 1) & MASK;
+      htKey[h] = k; htSlot[h] = i;
+    }
+    const agg = new Float64Array(64);
+    for (let p = 0; p < ROWS; p++) {
+      const probeK = keys[(p * 17) & (ROWS - 1)];
+      let h = Math.imul(probeK, 2246822519) & MASK;
+      while (htKey[h] !== 0 && htKey[h] !== probeK) h = (h + 1) & MASK;
+      if (htKey[h] === probeK) {
+        const row = htSlot[h];
+        agg[catCol[row]] += vals[row];
+      }
+    }
+    const base = (rounds * 1024) % (ROWS - 4096);
+    for (let i = 0; i < 4096; i++) sortedIdx[i] = keys[base + i];
+    sortedIdx.sort();
+    sink += agg[rounds & 63] + sortedIdx[2048];
+    ops += ROWS * 2 + 4096 * 12;
+    rounds++;
+  }
+  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  return { mops: (ops / 1e6) / sec, checksum: sink };
+}
+
+function benchCpuInt8Gemv(durationMs) {
+  const M = 256, K = 256;
+  const w = new Int8Array(M * K), x = new Int8Array(K), y = new Int32Array(M);
+  for (let i = 0; i < w.length; i++) w[i] = ((i * 31) % 127) - 63;
+  for (let i = 0; i < K; i++) x[i] = ((i * 17) % 127) - 63;
+  const start = performance.now();
+  let passes = 0, sink = 0;
+  while (performance.now() - start < durationMs) {
+    for (let r = 0; r < M; r++) {
+      let acc = 0;
+      const off = r * K;
+      for (let c = 0; c < K; c += 4) {
+        acc += w[off + c] * x[c] + w[off + c + 1] * x[c + 1] + w[off + c + 2] * x[c + 2] + w[off + c + 3] * x[c + 3];
+      }
+      y[r] = acc > 0 ? acc : 0;
+    }
+    x[passes & 255] = ((passes * 13) & 127) - 63;
+    sink += y[passes & 255];
+    passes++;
+  }
+  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  return { gops: (passes * 2 * M * K / 1e9) / sec, checksum: sink };
+}
+
+function benchCpuLlmQ4(durationMs) {
+  const DIM = 256, HIDDEN = 512;
+  const x = new Float32Array(DIM), norm = new Float32Array(DIM), gate = new Float32Array(HIDDEN);
+  const wGate = new Uint8Array((DIM * HIDDEN) / 2), wUp = new Uint8Array((DIM * HIDDEN) / 2);
+  for (let i = 0; i < wGate.length; i++) {
+    wGate[i] = (i * 37 + 13) & 255;
+    wUp[i] = (i * 53 + 29) & 255;
+  }
+  for (let i = 0; i < DIM; i++) x[i] = Math.sin(i * 0.1) * 0.5;
+  const start = performance.now();
+  let tokens = 0;
+  while (performance.now() - start < durationMs) {
+    for (let l = 0; l < 4; l++) {
+      let ss = 0;
+      for (let i = 0; i < DIM; i++) ss += x[i] * x[i];
+      const invRms = 1 / Math.sqrt(ss / DIM + 1e-5);
+      for (let i = 0; i < DIM; i += 2) {
+        const v0 = x[i] * invRms, v1 = x[i + 1] * invRms;
+        const ang = (tokens + l) * 0.02 + i * 0.01;
+        const c = Math.cos(ang), s = Math.sin(ang);
+        norm[i] = v0 * c - v1 * s;
+        norm[i + 1] = v0 * s + v1 * c;
+      }
+      for (let h = 0; h < HIDDEN; h++) {
+        let accG = 0, accU = 0;
+        const rowOff = h * (DIM >> 1);
+        for (let i = 0; i < DIM; i += 2) {
+          const pg = wGate[rowOff + (i >> 1)], pu = wUp[rowOff + (i >> 1)];
+          const n0 = norm[i], n1 = norm[i + 1];
+          accG += ((pg & 15) - 8) * n0 + ((pg >>> 4) - 8) * n1;
+          accU += ((pu & 15) - 8) * n0 + ((pu >>> 4) - 8) * n1;
+        }
+        const gVal = accG * 0.015;
+        gate[h] = (gVal / (1 + Math.exp(-gVal))) * (accU * 0.015);
+      }
+      for (let i = 0; i < DIM; i++) x[i] = (x[i] + (gate[i] + gate[i + DIM]) * 0.05) * 0.98;
+    }
+    tokens++;
+  }
+  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  return { tokPerSec: tokens / sec, checksum: x[0] };
+}
+
+function runWorkQueueBatch(startChunk, count) {
+  const astSt = ensureAstState();
+  const navSt = ensureNavState();
+  const cvSt = ensureCvState();
+  let sink = 0;
+  for (let c = 0; c < count; c++) {
+    const cid = startChunk + c;
+    const kind = cid % 3;
+    if (kind === 0) {
+      for (let k = 0; k < 24; k++) sink += runCompilerAstPass(astSt).cs;
+    } else if (kind === 1) {
+      for (let k = 0; k < 14; k++) sink += runNavAstarRoute(navSt, cid * 17 + k).dist;
+    } else {
+      sink += runImageFftCvFrame(cvSt);
+    }
+  }
+  return { done: count, checksum: sink };
+}
+
 self.onmessage = async (e) => {
-  const { task, durationMs } = e.data;
+  const { task, durationMs, startChunk, count } = e.data;
   try {
     if (task === "int_sieve") self.postMessage(benchIntSieve(durationMs));
     else if (task === "fp64_gemm") self.postMessage(benchFp64Gemm(durationMs));
     else if (task === "fp32_nbody") self.postMessage(benchFp32Nbody(durationMs));
     else if (task === "wasm_native") self.postMessage(benchWasm(durationMs));
+    else if (task === "wasm_simd128") self.postMessage(benchWasmSimd128(durationMs));
+    else if (task === "compiler_ast") self.postMessage(benchCompilerAst(durationMs));
+    else if (task === "nav_astar") self.postMessage(benchNavAstar(durationMs));
+    else if (task === "image_fft_cv") self.postMessage(benchImageFftCv(durationMs));
     else if (task === "crypto") self.postMessage(await benchCrypto(durationMs));
     else if (task === "compress_json") self.postMessage(benchCompressJson(durationMs));
     else if (task === "raytrace") self.postMessage(benchRaytrace(durationMs));
@@ -520,6 +1081,10 @@ self.onmessage = async (e) => {
     else if (task === "mem_write") self.postMessage(benchMemSeqWrite(durationMs));
     else if (task === "mem_triad") self.postMessage(benchMemStreamTriad(durationMs));
     else if (task === "cache_staircase") self.postMessage(benchCacheStaircase(durationMs));
+    else if (task === "btree_sqlite") self.postMessage(benchBtreeSqlite(durationMs));
+    else if (task === "cpu_int8_gemv") self.postMessage(benchCpuInt8Gemv(durationMs));
+    else if (task === "cpu_llm_q4") self.postMessage(benchCpuLlmQ4(durationMs));
+    else if (task === "workqueue_batch") self.postMessage(runWorkQueueBatch(startChunk || 0, count || 4));
     else if (task === "extreme_fp64") self.postMessage(benchExtremeFp64(durationMs));
     else if (task === "extreme_wasm_crypto") self.postMessage(await benchExtremeWasmCrypto(durationMs));
   } catch (err) {
@@ -569,6 +1134,87 @@ function runWorker(task, durationMs, signal) {
 
 function runParallelWorkers(task, count, durationMs, signal) {
   return Promise.all(Array.from({ length: count }, () => runWorker(task, durationMs, signal)));
+}
+
+function runCooperativeWorkQueue(workerCount, durationMs, signal) {
+  return new Promise((resolve, reject) => {
+    const pool = Array.from({ length: workerCount }, () => createWorker());
+    const perWorker = new Int32Array(workerCount);
+    const BATCH = 4;
+    let nextChunk = 0;
+    let totalTasks = 0;
+    let active = 0;
+    let stopping = false;
+    let finished = false;
+    const start = performance.now();
+
+    const cleanup = () => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      pool.forEach(killWorker);
+    };
+    const onAbort = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    if (signal) {
+      if (signal.aborted) return onAbort();
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const maybeFinish = () => {
+      if (finished || active > 0) return;
+      finished = true;
+      const sec = Math.max(0.05, (performance.now() - start) / 1000);
+      cleanup();
+      const sorted = Array.from(perWorker).sort((a, b) => a - b);
+      const med = sorted[Math.floor(sorted.length / 2)] || 1;
+      const top = sorted[sorted.length - 1] || 1;
+      resolve({
+        tasksPerSec: totalTasks / sec,
+        totalTasks,
+        heteroCoreRatio: Number((top / Math.max(1, med)).toFixed(2)),
+      });
+    };
+
+    const dispatch = (idx) => {
+      if (finished) return;
+      if (stopping || performance.now() - start >= durationMs) {
+        stopping = true;
+        maybeFinish();
+        return;
+      }
+      active++;
+      const startChunk = nextChunk;
+      nextChunk += BATCH;
+      pool[idx].postMessage({ task: "workqueue_batch", startChunk, count: BATCH });
+    };
+
+    pool.forEach((w, idx) => {
+      w.onmessage = (e) => {
+        if (finished) return;
+        active--;
+        if (e.data && e.data.error) {
+          finished = true;
+          cleanup();
+          reject(new Error(e.data.error));
+          return;
+        }
+        const done = (e.data && e.data.done) || BATCH;
+        totalTasks += done;
+        perWorker[idx] += done;
+        dispatch(idx);
+      };
+      w.onerror = (err) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        reject(err);
+      };
+      dispatch(idx);
+    });
+  });
 }
 
 function geoMean(nums) {
@@ -693,17 +1339,18 @@ function createGL(canvas) {
   return gl;
 }
 
-function createOffscreenTarget(gl, reqW, reqH, withDepth = false) {
+function createOffscreenTarget(gl, reqW, reqH, withDepth = false, linearFilter = false) {
   try {
     const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048;
     const maxRb = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 2048;
     const w = Math.max(256, Math.min(reqW, maxTex, maxRb));
     const h = Math.max(256, Math.min(reqH, maxTex, maxRb));
+    const filter = linearFilter ? gl.LINEAR : gl.NEAREST;
     const fbo = gl.createFramebuffer();
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
@@ -1167,6 +1814,275 @@ async function gpuBenchTextureFill(gl, durationMs, signal) {
     if (target) target.destroy();
     gl.deleteTexture(tex);
     gl.deleteBuffer(buf);
+    gl.deleteProgram(prog);
+  }
+}
+
+async function gpuBenchBloomPostFx(gl, durationMs, signal) {
+  // 3-Pass Render-to-Texture FBO Ping-Pong: Procedural HDR Scene -> Dual-Kawase Blur -> ACES Filmic Tone-Map
+  const prec = getFragPrecision(gl);
+  const fsScene = `
+    precision ${prec} float;
+    varying vec2 uv;
+    uniform float u_t;
+    void main() {
+      vec2 p = (uv - 0.5) * vec2(3.2, 2.0);
+      vec3 hdr = vec3(0.0);
+      for (int i = 0; i < 16; i++) {
+        float fi = float(i);
+        vec2 ctr = vec2(sin(u_t * 0.9 + fi * 1.13) * 1.15, cos(u_t * 1.2 + fi * 0.87) * 0.68);
+        float d = length(p - ctr);
+        vec3 tint = 0.55 + 0.45 * cos(vec3(0.2, 1.5, 2.8) + fi * 0.55 + u_t);
+        hdr += tint * (0.045 / (d * d + 0.008));
+      }
+      gl_FragColor = vec4(clamp(hdr * 0.25, 0.0, 1.0), 1.0);
+    }
+  `;
+  const fsBlur = `
+    precision ${prec} float;
+    varying vec2 uv;
+    uniform sampler2D u_tex;
+    uniform vec2 u_step;
+    void main() {
+      vec3 acc = texture2D(u_tex, uv).rgb * 0.20;
+      acc += texture2D(u_tex, uv + u_step * vec2( 1.5,  1.5)).rgb * 0.12;
+      acc += texture2D(u_tex, uv + u_step * vec2(-1.5,  1.5)).rgb * 0.12;
+      acc += texture2D(u_tex, uv + u_step * vec2( 1.5, -1.5)).rgb * 0.12;
+      acc += texture2D(u_tex, uv + u_step * vec2(-1.5, -1.5)).rgb * 0.12;
+      acc += texture2D(u_tex, uv + u_step * vec2( 3.5,  0.0)).rgb * 0.08;
+      acc += texture2D(u_tex, uv + u_step * vec2(-3.5,  0.0)).rgb * 0.08;
+      acc += texture2D(u_tex, uv + u_step * vec2( 0.0,  3.5)).rgb * 0.08;
+      acc += texture2D(u_tex, uv + u_step * vec2( 0.0, -3.5)).rgb * 0.08;
+      gl_FragColor = vec4(acc, 1.0);
+    }
+  `;
+  const fsComp = `
+    precision ${prec} float;
+    varying vec2 uv;
+    uniform sampler2D u_scene;
+    uniform sampler2D u_bloom;
+    uniform float u_alpha;
+    vec3 aces(vec3 x) {
+      return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    }
+    void main() {
+      vec2 dir = (uv - 0.5) * 0.004;
+      vec3 sc = vec3(
+        texture2D(u_scene, uv + dir).r,
+        texture2D(u_scene, uv).g,
+        texture2D(u_scene, uv - dir).b
+      ) * 4.0;
+      vec3 bl = texture2D(u_bloom, uv).rgb * 3.2;
+      vec3 col = pow(aces(sc + bl), vec3(0.4545));
+      gl_FragColor = vec4(col, u_alpha);
+    }
+  `;
+  const pScene = buildProgram(gl, FULLSCREEN_VS, fsScene);
+  const pBlur = buildProgram(gl, FULLSCREEN_VS, fsBlur);
+  const pComp = buildProgram(gl, FULLSCREEN_VS, fsComp);
+  if (!pScene || !pBlur || !pComp) {
+    if (pScene) gl.deleteProgram(pScene);
+    if (pBlur) gl.deleteProgram(pBlur);
+    if (pComp) gl.deleteProgram(pComp);
+    return null;
+  }
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const bindQuad = (prog) => {
+    gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    const loc = gl.getAttribLocation(prog, "p");
+    if (loc >= 0) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    }
+  };
+  const uT = gl.getUniformLocation(pScene, "u_t");
+  const uBlurTex = gl.getUniformLocation(pBlur, "u_tex");
+  const uBlurStep = gl.getUniformLocation(pBlur, "u_step");
+  const uCompScene = gl.getUniformLocation(pComp, "u_scene");
+  const uCompBloom = gl.getUniformLocation(pComp, "u_bloom");
+  const uCompAlpha = gl.getUniformLocation(pComp, "u_alpha");
+
+  const { isMobile } = isMobileOrSafari();
+  const baseW = isMobile ? 768 : 1024;
+  const baseH = isMobile ? 480 : 640;
+  const fboA = createOffscreenTarget(gl, baseW, baseH, false, true);
+  const fboB = createOffscreenTarget(gl, baseW >> 1, baseH >> 1, false, true);
+  const target = createOffscreenTarget(gl, baseW, baseH, false, false);
+  if (!fboA || !fboB || !target) {
+    fboA?.destroy();
+    fboB?.destroy();
+    target?.destroy();
+    gl.deleteBuffer(buf);
+    gl.deleteProgram(pScene);
+    gl.deleteProgram(pBlur);
+    gl.deleteProgram(pComp);
+    return null;
+  }
+  try {
+    const outFbo = target.fbo;
+    const outW = target.width;
+    const outH = target.height;
+    const { totalDraws, sec, width, height } = await runAdaptiveGpuLoop({
+      gl,
+      target,
+      durationMs,
+      signal,
+      maxBatch: 96,
+      drawOne: (f) => {
+        // Pass 1: Procedural HDR emitter field -> fboA
+        gl.disable(gl.BLEND);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fboA.fbo);
+        gl.viewport(0, 0, fboA.width, fboA.height);
+        bindQuad(pScene);
+        gl.uniform1f(uT, f * 0.05);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+        // Pass 2: 9-tap Dual-Kawase downsample blur -> fboB
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fboB.fbo);
+        gl.viewport(0, 0, fboB.width, fboB.height);
+        bindQuad(pBlur);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, fboA.tex);
+        gl.uniform1i(uBlurTex, 0);
+        gl.uniform2f(uBlurStep, 1.0 / fboA.width, 1.0 / fboA.height);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+        // Pass 3: Chromatic ACES tone-mapped composite -> target FBO (with GL_BLEND so TBDR cannot elide passes)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, outFbo);
+        gl.viewport(0, 0, outW, outH);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        bindQuad(pComp);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, fboA.tex);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, fboB.tex);
+        gl.uniform1i(uCompScene, 0);
+        gl.uniform1i(uCompBloom, 1);
+        gl.uniform1f(uCompAlpha, 0.25);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      },
+      drawPreview: () => {
+        gl.disable(gl.BLEND);
+        bindQuad(pComp);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, fboA.tex);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, fboB.tex);
+        gl.uniform1i(uCompScene, 0);
+        gl.uniform1i(uCompBloom, 1);
+        gl.uniform1f(uCompAlpha, 1.0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      },
+    });
+    const normFps = (totalDraws / sec) * ((width * height) / (1024 * 640));
+    return { score: clampScore(normFps * 48), value: Number(normFps.toFixed(1)), unit: "FPS (3-Pass HDR)" };
+  } finally {
+    gl.disable(gl.BLEND);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    fboA.destroy();
+    fboB.destroy();
+    target.destroy();
+    gl.deleteBuffer(buf);
+    gl.deleteProgram(pScene);
+    gl.deleteProgram(pBlur);
+    gl.deleteProgram(pComp);
+  }
+}
+
+async function gpuBenchParticleSph(gl, durationMs, signal) {
+  // 65,536-Particle 3D Curl-Noise Fluid Advection & Gaussian Soft-Particle Splatting
+  const { isMobile } = isMobileOrSafari();
+  const PTS = isMobile ? 32768 : 65536;
+  const vs = `
+    attribute vec3 a_seed;
+    uniform float u_t;
+    varying vec3 v_col;
+    void main() {
+      vec3 p = a_seed;
+      for (int k = 0; k < 4; k++) {
+        float fk = float(k) * 0.7 + u_t;
+        vec3 v = vec3(
+          sin(p.y * 3.1 + fk) - cos(p.z * 2.7 - fk * 0.8),
+          sin(p.z * 2.9 + fk * 1.1) - cos(p.x * 3.3 + fk),
+          sin(p.x * 2.5 - fk * 0.9) - cos(p.y * 3.0 + fk * 1.2)
+        );
+        p += v * 0.11;
+      }
+      float spd = length(p - a_seed);
+      v_col = mix(vec3(0.14, 0.48, 0.96), vec3(0.20, 0.90, 0.72), clamp(spd * 1.2, 0.0, 1.0));
+      float z = p.z * 0.45 + 1.85;
+      gl_Position = vec4(p.xy * 0.92 / z, 0.0, 1.0);
+      gl_PointSize = clamp(3.6 / z, 1.5, 5.0);
+    }
+  `;
+  const fs = `
+    precision mediump float;
+    varying vec3 v_col;
+    void main() {
+      vec2 d = gl_PointCoord - 0.5;
+      float r2 = dot(d, d);
+      float w = exp(-r2 * 10.0) * 0.25;
+      gl_FragColor = vec4(v_col, w);
+    }
+  `;
+  const prog = buildProgram(gl, vs, fs);
+  if (!prog) return null;
+
+  const seeds = new Float32Array(PTS * 3);
+  for (let i = 0; i < PTS; i++) {
+    seeds[i * 3] = ((i & 255) / 127.5) - 1.0;
+    seeds[i * 3 + 1] = (((i >> 8) & 255) / 127.5) - 1.0;
+    seeds[i * 3 + 2] = (((Math.imul(i + 1, 2654435761) >>> 16) & 1023) / 1023.0);
+  }
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, seeds, gl.STATIC_DRAW);
+  gl.useProgram(prog);
+  const sLoc = gl.getAttribLocation(prog, "a_seed");
+  gl.enableVertexAttribArray(sLoc);
+  gl.vertexAttribPointer(sLoc, 3, gl.FLOAT, false, 0, 0);
+  const uT = gl.getUniformLocation(prog, "u_t");
+
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  const target = createOffscreenTarget(gl, isMobile ? 768 : 1024, isMobile ? 480 : 640, false);
+  if (target) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.clearColor(0.04, 0.06, 0.11, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+  try {
+    const { totalDraws, sec } = await runAdaptiveGpuLoop({
+      gl,
+      target,
+      durationMs,
+      signal,
+      maxBatch: 96,
+      drawOne: (f) => {
+        gl.uniform1f(uT, f * 0.04);
+        gl.drawArrays(gl.POINTS, 0, PTS);
+      },
+      drawPreview: (f) => {
+        gl.clearColor(0.04, 0.06, 0.11, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.uniform1f(uT, f * 0.04);
+        gl.drawArrays(gl.POINTS, 0, PTS);
+      },
+    });
+    const mpts = (totalDraws * PTS / 1e6) / sec;
+    return { score: clampScore(mpts * 380), value: Number(mpts.toFixed(1)), unit: "MPts/s" };
+  } finally {
+    gl.disable(gl.BLEND);
+    gl.disableVertexAttribArray(sLoc);
+    if (target) target.destroy();
+    gl.deleteBuffer(vbo);
     gl.deleteProgram(prog);
   }
 }
@@ -1783,6 +2699,48 @@ async function benchAudioDsp(signal) {
   return { score: clampScore(realtimeX * 68, 200000), value: Number(realtimeX.toFixed(1)), unit: "x RT (48kHz)", checksum: peak };
 }
 
+async function benchPdfVector2D(durationMs, signal) {
+  // Real CoreGraphics / Skia 2D Vector PDF rasterization: Bezier paths, gradients, typography & pixel readback flush
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  const c = document.createElement("canvas");
+  c.width = 768;
+  c.height = 512;
+  const ctx = c.getContext("2d", { willReadFrequently: false });
+  if (!ctx) return { score: 300, value: 0, unit: "Pages/s" };
+  const start = performance.now();
+  let pages = 0, sink = 0;
+  while (performance.now() - start < durationMs) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    ctx.fillStyle = "#fafaf8";
+    ctx.fillRect(0, 0, 768, 512);
+    const g = ctx.createLinearGradient(0, 0, 768, 512);
+    g.addColorStop(0, "rgba(37, 99, 235, 0.22)");
+    g.addColorStop(1, "rgba(16, 185, 129, 0.22)");
+    ctx.fillStyle = g;
+    for (let k = 0; k < 24; k++) {
+      const ph = (pages + k) * 0.13;
+      ctx.beginPath();
+      ctx.moveTo(32, 40 + k * 18);
+      ctx.bezierCurveTo(220, 40 + Math.sin(ph) * 160, 520, 440 - Math.cos(ph) * 160, 736, 48 + k * 18);
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = k & 1 ? "rgba(20, 20, 19, 0.45)" : "rgba(37, 99, 235, 0.55)";
+      ctx.stroke();
+    }
+    ctx.font = "600 13px monospace";
+    ctx.fillStyle = "#141413";
+    for (let r = 0; r < 14; r++) {
+      ctx.fillText(`UniXNU Vector PDF Spec #${pages * 14 + r} · CoreGraphics / Quartz2D Bezier`, 36, 36 + r * 32);
+    }
+    const px = ctx.getImageData((pages * 29) % 700, (pages * 19) % 480, 1, 1).data;
+    sink += px[0] + px[1];
+    pages++;
+    if ((pages & 7) === 0) await fastYield();
+  }
+  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  const pagesPerSec = pages / sec;
+  return { score: clampScore(pagesPerSec * 24, 200000), value: Number(pagesPerSec.toFixed(1)), unit: "Pages/s", checksum: sink };
+}
+
 export function computeLocalAdaptation({ scores, diagnostics, capabilities, gpuName, gpuBackend, cpuCores }) {
   const checks = {};
   let pts = 0;
@@ -1863,7 +2821,7 @@ export function computeLocalAdaptation({ scores, diagnostics, capabilities, gpuN
 }
 
 export function computeLocalOverall(scores, adaptation) {
-  const { cpu_single, cpu_multi, memory, gpu } = scores;
+  const { cpu_single, cpu_multi, memory, gpu, npu } = scores;
   if (!cpu_single || !cpu_multi || !memory) return null;
   const s = cpu_single / 2000;
   const m = cpu_multi / 6000;
@@ -1872,6 +2830,12 @@ export function computeLocalOverall(scores, adaptation) {
   if (gpu && adaptation?.checks?.metal === "degraded") effGpu *= 0.55;
   const g = effGpu / 8000;
   const adaptFactor = adaptation ? (0.85 + 0.15 * (adaptation.score / 100)) : 1;
+  if (npu && npu > 0) {
+    const n = npu / 4000;
+    return Math.round(
+      5000 * Math.pow(s, 0.23) * Math.pow(m, 0.28) * Math.pow(mem, 0.14) * Math.pow(g, 0.25) * Math.pow(n, 0.10) * adaptFactor
+    );
+  }
   return Math.round(5000 * Math.pow(s, 0.25) * Math.pow(m, 0.3) * Math.pow(mem, 0.15) * Math.pow(g, 0.3) * adaptFactor);
 }
 
@@ -2244,35 +3208,145 @@ async function npuBenchWebGpuAttention(durationMs, signal) {
   });
 }
 
-async function npuBenchCpuInt8(durationMs, signal) {
-  // Honest CPU INT8 quantized GEMV baseline (always available even without WebNN/WebGPU)
-  const M = 256;
-  const K = 256;
-  const w = new Int8Array(M * K);
-  const x = new Int8Array(K);
-  const y = new Int32Array(M);
-  for (let i = 0; i < w.length; i++) w[i] = ((i * 31) % 127) - 63;
-  for (let i = 0; i < K; i++) x[i] = ((i * 17) % 127) - 63;
-  const start = performance.now();
-  let passes = 0;
-  while (performance.now() - start < durationMs) {
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    for (let r = 0; r < M; r++) {
-      let acc = 0;
-      const off = r * K;
-      for (let c = 0; c < K; c += 4) {
-        acc += w[off + c] * x[c] + w[off + c + 1] * x[c + 1] + w[off + c + 2] * x[c + 2] + w[off + c + 3] * x[c + 3];
+async function npuBenchLlmDecode(durationMs, signal) {
+  // On-Device LLM Q4_0 Transformer Decode: 4-Layer RMSNorm + RoPE + Q4 Dequant MatVec + SwiGLU
+  const STREAMS = 64, DIM = 256, HIDDEN = 512;
+  const wgslRes = await runVerifiedWebGpuNpuKernel({
+    groupsX: STREAMS,
+    durationMs,
+    signal,
+    // Pass STREAMS * 1e9 so (totalDispatches * flopsPerDispatch / 1e9) / sec === exact Tok/s
+    flopsPerDispatch: STREAMS * 1e9,
+    scoreMult: 0.10,
+    unitLabel: "Tok/s (WGSL Q4)",
+    wgsl: `
+      @group(0) @binding(0) var<storage, read> wGate: array<u32>;
+      @group(0) @binding(1) var<storage, read> wUp: array<u32>;
+      @group(0) @binding(2) var<storage, read_write> states: array<f32>;
+      @group(0) @binding(3) var<storage, read_write> hits: array<u32>;
+      var<workgroup> xVec: array<f32, 256>;
+      var<workgroup> normVec: array<f32, 256>;
+      var<workgroup> wgSq: array<f32, 64>;
+      var<workgroup> gateOut: array<f32, 512>;
+
+      @compute @workgroup_size(64)
+      fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+        let tid = lid.x;
+        let stream = wid.x;
+        if (stream == 0u && tid == 0u) { hits[0] = hits[0] + 1u; }
+        let base = stream * 256u;
+        for (var c = 0u; c < 4u; c = c + 1u) {
+          xVec[tid * 4u + c] = states[base + tid * 4u + c];
+        }
+        workgroupBarrier();
+
+        for (var layer = 0u; layer < 4u; layer = layer + 1u) {
+          var localSq: f32 = 0.0;
+          for (var c = 0u; c < 4u; c = c + 1u) {
+            let v = xVec[tid * 4u + c];
+            localSq = localSq + v * v;
+          }
+          wgSq[tid] = localSq;
+          workgroupBarrier();
+          for (var st = 32u; st > 0u; st = st >> 1u) {
+            if (tid < st) { wgSq[tid] = wgSq[tid] + wgSq[tid + st]; }
+            workgroupBarrier();
+          }
+          let invRms = inverseSqrt(wgSq[0] / 256.0 + 1e-5);
+
+          for (var p = 0u; p < 2u; p = p + 1u) {
+            let idx = tid * 4u + p * 2u;
+            let v0 = xVec[idx] * invRms;
+            let v1 = xVec[idx + 1u] * invRms;
+            let ang = f32(stream + layer) * 0.02 + f32(idx) * 0.01;
+            let cs = cos(ang);
+            let sn = sin(ang);
+            normVec[idx] = v0 * cs - v1 * sn;
+            normVec[idx + 1u] = v0 * sn + v1 * cs;
+          }
+          workgroupBarrier();
+
+          for (var u = 0u; u < 8u; u = u + 1u) {
+            let h = tid * 8u + u;
+            let rowOff = h * 32u;
+            var accG: f32 = 0.0;
+            var accU: f32 = 0.0;
+            for (var k = 0u; k < 32u; k = k + 1u) {
+              let pg = wGate[rowOff + k];
+              let pu = wUp[rowOff + k];
+              let nb = k * 8u;
+              for (var b = 0u; b < 8u; b = b + 1u) {
+                let sh = b * 4u;
+                let wg = f32(i32((pg >> sh) & 15u) - 8);
+                let wu = f32(i32((pu >> sh) & 15u) - 8);
+                let xn = normVec[nb + b];
+                accG = fma(wg, xn, accG);
+                accU = fma(wu, xn, accU);
+              }
+            }
+            let gv = clamp(accG * 0.015, -10.0, 10.0);
+            let silu = gv / (1.0 + exp(-gv));
+            gateOut[h] = silu * (accU * 0.015);
+          }
+          workgroupBarrier();
+
+          for (var c = 0u; c < 4u; c = c + 1u) {
+            let d = tid * 4u + c;
+            xVec[d] = (xVec[d] + (gateOut[d] + gateOut[d + 256u]) * 0.05) * 0.98;
+          }
+          workgroupBarrier();
+        }
+
+        for (var c = 0u; c < 4u; c = c + 1u) {
+          states[base + tid * 4u + c] = xVec[tid * 4u + c];
+        }
       }
-      y[r] = acc > 0 ? acc : 0;
-    }
-    passes++;
-    if ((passes & 31) === 0) await fastYield();
-  }
-  const sec = Math.max(0.05, (performance.now() - start) / 1000);
-  const gops = (passes * 2 * M * K / 1e9) / sec;
+    `,
+    bindEntriesFn: (device, extraBufs, hitsBuf) => {
+      const wG = new Uint32Array((DIM * HIDDEN) / 8);
+      const wU = new Uint32Array((DIM * HIDDEN) / 8);
+      for (let i = 0; i < wG.length; i++) {
+        wG[i] = Math.imul(i + 1, 2654435761) >>> 0;
+        wU[i] = Math.imul(i + 7, 2246822519) >>> 0;
+      }
+      const st = new Float32Array(STREAMS * DIM);
+      for (let i = 0; i < st.length; i++) st[i] = Math.sin(i * 0.1) * 0.5;
+      st[0] = 0.375;
+      const bG = device.createBuffer({ size: wG.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const bU = device.createBuffer({ size: wU.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const bS = device.createBuffer({ size: st.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+      device.queue.writeBuffer(bG, 0, wG);
+      device.queue.writeBuffer(bU, 0, wU);
+      device.queue.writeBuffer(bS, 0, st);
+      extraBufs.push(bG, bU, bS);
+      return {
+        entries: [
+          { binding: 0, resource: { buffer: bG } },
+          { binding: 1, resource: { buffer: bU } },
+          { binding: 2, resource: { buffer: bS } },
+          { binding: 3, resource: { buffer: hitsBuf } },
+        ],
+        verifyBuf: bS,
+        verifyFn: (raw) => Number.isFinite(raw[0]) && Math.abs(raw[0] - 0.375) > 1e-4,
+      };
+    },
+  });
+  if (wgslRes) return wgslRes;
+
+  const r = await runWorker("cpu_llm_q4", durationMs, signal);
   return {
-    score: clampScore(gops * 12),
-    value: Number(gops.toFixed(2)),
+    score: clampScore(r.tokPerSec * 0.10),
+    value: Number(r.tokPerSec.toFixed(1)),
+    unit: "Tok/s (CPU Q4)",
+  };
+}
+
+async function npuBenchCpuInt8(durationMs, signal) {
+  // Worker-thread tight CPU INT8 quantized GEMV baseline (no main-thread yield bottleneck)
+  const r = await runWorker("cpu_int8_gemv", durationMs, signal);
+  return {
+    score: clampScore(r.gops * 650),
+    value: Number(r.gops.toFixed(2)),
     unit: "GOPS (CPU INT8)",
   };
 }
@@ -2287,13 +3361,18 @@ export async function executeBenchmark(mode, opts) {
   const workers = Math.min(96, Math.max(1, cores || navigator.hardwareConcurrency || 4));
   const hasWebGPU = Boolean(navigator.gpu?.requestAdapter);
 
+  const isFull = mode === "overall";
   const plan = [];
   if (mode === "overall" || mode === "cpu_single") {
     plan.push(
       { cat: "cpu_single", key: "cpu_int_sieve", zh: "CPU 单核 · 素数筛与整数分支", en: "CPU 1T · Prime Sieve & Branching" },
+      { cat: "cpu_single", key: "cpu_compiler_ast", zh: "CPU 单核 · Clang/AST 编译语法树与常量折叠", en: "CPU 1T · Compiler AST & SSA Folding" },
+      { cat: "cpu_single", key: "cpu_nav_astar", zh: "CPU 单核 · 路网图搜索 A* 最短路径导航", en: "CPU 1T · Road Graph A* Route Search" },
       { cat: "cpu_single", key: "cpu_fp64_gemm", zh: "CPU 单核 · FP64 矩阵科学计算", en: "CPU 1T · FP64 Dense GEMM" },
       { cat: "cpu_single", key: "cpu_fp32_nbody", zh: "CPU 单核 · FP32 N-Body 物理向量", en: "CPU 1T · FP32 N-Body Physics" },
-      { cat: "cpu_single", key: "cpu_wasm_native", zh: "CPU 单核 · WebAssembly 原生算力", en: "CPU 1T · Native WebAssembly" },
+      { cat: "cpu_single", key: "cpu_image_fft_cv", zh: "CPU 单核 · 计算机视觉 Sobel + 1024 点 FFT", en: "CPU 1T · Sobel Edge CV + 1024-pt FFT" },
+      { cat: "cpu_single", key: "cpu_wasm_native", zh: "CPU 单核 · WebAssembly 原生整数算力", en: "CPU 1T · Native WebAssembly" },
+      { cat: "cpu_single", key: "cpu_wasm_simd128", zh: "CPU 单核 · WASM SIMD128 128-bit 向量算力", en: "CPU 1T · WASM SIMD128 f32x4 Vector" },
       { cat: "cpu_single", key: "cpu_crypto_aes_sha", zh: "Apple 安全 · AES-256-GCM + SHA-256 加密", en: "Crypto · AES-256-GCM + SHA-256" },
       { cat: "cpu_single", key: "cpu_compress_json", zh: "CPU 单核 · LZ77 压缩与 JSON 解析", en: "CPU 1T · LZ77 Compress & JSON" },
       { cat: "cpu_single", key: "cpu_raytrace_1t", zh: "CPU 单核 · 光线追踪渲染", en: "CPU 1T · Raytracing Kernel" },
@@ -2302,10 +3381,12 @@ export async function executeBenchmark(mode, opts) {
   if (mode === "overall" || mode === "cpu_multi") {
     plan.push(
       { cat: "cpu_multi", key: "cpu_multi_int_crypto", zh: `CPU 多核 · 全核整数与密码 (${workers}T)`, en: `CPU ${workers}T · Int & Crypto` },
+      { cat: "cpu_multi", key: "cpu_multi_wasm_simd", zh: `CPU 多核 · 全核 SIMD128 向量吞吐 (${workers}T)`, en: `CPU ${workers}T · SIMD128 Vector` },
       { cat: "cpu_multi", key: "cpu_multi_fp64", zh: `CPU 多核 · 全核 FP64 矩阵 (${workers}T)`, en: `CPU ${workers}T · FP64 GEMM` },
       { cat: "cpu_multi", key: "cpu_multi_raytrace", zh: `CPU 多核 · 全核光线追踪 (${workers}T)`, en: `CPU ${workers}T · Tiled Raytracing` },
       { cat: "cpu_multi", key: "cpu_multi_compress", zh: `CPU 多核 · 全核并行压缩 (${workers}T)`, en: `CPU ${workers}T · Parallel LZ77` },
-      { cat: "cpu_multi", key: "cpu_multi_sustained", zh: `ArmCpu 调度与稳态 · 5 波 12.5 秒全核持续压测 (${workers}T)`, en: `Scheduler & Thermal · 5-Wave 12.5s Sustained (${workers}T)` },
+      { cat: "cpu_multi", key: "cpu_multi_workqueue", zh: `异构调度 · P+E 大小核动态任务窃取队列 (${workers}T)`, en: `Hetero Scheduler · P+E Cooperative Work-Queue (${workers}T)` },
+      { cat: "cpu_multi", key: "cpu_multi_sustained", zh: `ArmCpu 调度与稳态 · 5 波全核持续压测 (${workers}T)`, en: `Scheduler & Thermal · 5-Wave Sustained (${workers}T)` },
     );
   }
   if (mode === "overall" || mode === "memory") {
@@ -2314,9 +3395,11 @@ export async function executeBenchmark(mode, opts) {
       { cat: "memory", key: "mem_seq_write", zh: "内存 · 64 MiB 顺序写入带宽", en: "Memory · 64 MiB Seq Write" },
       { cat: "memory", key: "mem_stream_triad", zh: "内存 · STREAM Triad 复合带宽", en: "Memory · STREAM Triad BW" },
       { cat: "memory", key: "mem_cache_staircase", zh: "缓存 · L1/L2/L3/DRAM 四级延迟阶梯", en: "Cache · L1/L2/L3/DRAM Staircase" },
+      { cat: "memory", key: "mem_btree_sqlite", zh: "数据库 · SQLite 风格内存 Hash-Join 与索引排序", en: "Database · In-Memory Hash-Join & Index Sort" },
       { cat: "memory", key: "mem_multi_bw", zh: "内存 · 多线程聚合总线带宽", en: "Memory · Multi-Thread Aggregate BW" },
       { cat: "memory", key: "apple_storage_io", zh: "Apple 存储 · APFS / OPFS 持久化读写", en: "Storage · Persistent OPFS/APFS I/O" },
       { cat: "memory", key: "apple_audio_dsp", zh: "Apple 音频 · CoreAudio / WebAudio DSP 管线", en: "Audio · 48kHz CoreAudio/DSP Render" },
+      { cat: "memory", key: "apple_pdf_vector_2d", zh: "2D 排版 · CoreGraphics / PDF 矢量贝塞尔渲染", en: "2D Vector · PDF Bezier & Typography Render" },
     );
   }
   if (mode === "overall" || mode === "gpu") {
@@ -2324,7 +3407,9 @@ export async function executeBenchmark(mode, opts) {
       { cat: "gpu", key: "gpu_pso_compile", zh: "GPU 管线 · 16 组通用 / Metal 着色器编译延迟", en: "GPU/Metal · 16-Shader PSO Compile Latency" },
       { cat: "gpu", key: "gpu_shader_fp32", zh: "GPU 通用 · 1K 高载 FP32 复杂着色器算力", en: "GPU · 1K FP32 Fractal Shader ALU" },
       { cat: "gpu", key: "gpu_raymarch_3d", zh: "GPU 通用 · 3D 光线步进实时光照", en: "GPU · 3D SDF Raymarching Scene" },
+      { cat: "gpu", key: "gpu_bloom_postfx", zh: "GPU 多通道 · 3-Pass HDR Kawase 泛光与 ACES 色调映射", en: "GPU Multi-Pass · 3-Pass HDR Bloom & ACES Tone-Map" },
       { cat: "gpu", key: "gpu_geometry_tris", zh: "GPU 通用 · 15 万三角形 3D 网格光栅化", en: "GPU · 150K Triangle 3D Mesh" },
+      { cat: "gpu", key: "gpu_particle_sph", zh: "GPU 粒子流体 · 6.5 万粒子 3D 旋度场平流模拟", en: "GPU Fluid · 65K-Particle 3D Curl-Noise Advection" },
       { cat: "gpu", key: "gpu_texture_fill", zh: "GPU 通用 · 1K 多层纹理填充率", en: "GPU · 1K Texture Overdraw Fillrate" },
       { cat: "gpu", key: "apple_vsync_compositor", zh: "系统合成 · VSync / CoreAnimation 帧稳压测", en: "Compositor · VSync Frame Pacing & Jitter" },
     );
@@ -2356,7 +3441,10 @@ export async function executeBenchmark(mode, opts) {
         { cat: "npu", key: "npu_webgpu_attention", zh: "Metal / GPU AI · Attention Softmax + GELU", en: "Metal / GPU AI · Attention & GELU" },
       );
     }
-    plan.push({ cat: "npu", key: "npu_cpu_int8_wasm", zh: "CPU INT8 基线 · 量化矩阵推理", en: "CPU INT8 Baseline · Quantized GEMV" });
+    plan.push(
+      { cat: "npu", key: "npu_llm_decode", zh: "端侧大模型 · LLM Q4_0 RoPE + SwiGLU 解码吞吐", en: "On-Device LLM · Q4_0 RoPE + SwiGLU Decode" },
+      { cat: "npu", key: "npu_cpu_int8_wasm", zh: "CPU INT8 基线 · 量化矩阵推理", en: "CPU INT8 Baseline · Quantized GEMV" },
+    );
   }
 
   const scores = {
@@ -2405,6 +3493,13 @@ export async function executeBenchmark(mode, opts) {
     });
   };
 
+  const cpu1tDur = isFull ? 2200 : 2600;
+  const cpuNtDur = isFull ? 2600 : 3100;
+  const cpuWaveDur = isFull ? 2200 : 2500;
+  const memDur = isFull ? 2300 : 2800;
+  const gpuDur = isFull ? 2600 : 3200;
+  const npuDur = isFull ? 2400 : (hasWebGPU ? 2800 : 5400);
+
   try {
     for (let i = 0; i < plan.length; i++) {
       const step = plan[i];
@@ -2412,49 +3507,69 @@ export async function executeBenchmark(mode, opts) {
 
       let metric = null;
 
-      // ---- CPU SINGLE (3.0–3.2s each to test prime-core pinning & boost sustain) ----
+      // ---- CPU SINGLE (11 Geekbench-class real-world & micro-arch subtests) ----
       if (step.key === "cpu_int_sieve") {
-        const r = await runWorker("int_sieve", 3000, signal);
+        const r = await runWorker("int_sieve", cpu1tDur, signal);
         metric = { score: clampScore(r.mops * 1.4, 500000), value: Number(r.mops.toFixed(1)), unit: "MOPS" };
+      } else if (step.key === "cpu_compiler_ast") {
+        const r = await runWorker("compiler_ast", cpu1tDur, signal);
+        metric = { score: clampScore(r.mnodes * 108, 500000), value: Number(r.mnodes.toFixed(2)), unit: "MNodes/s" };
+      } else if (step.key === "cpu_nav_astar") {
+        const r = await runWorker("nav_astar", cpu1tDur, signal);
+        metric = { score: clampScore(r.mnodes * 520, 500000), value: Number(r.mnodes.toFixed(2)), unit: "MNodes/s" };
       } else if (step.key === "cpu_fp64_gemm") {
-        const r = await runWorker("fp64_gemm", 3200, signal);
+        const r = await runWorker("fp64_gemm", cpu1tDur, signal);
         metric = { score: clampScore(r.gflops * 1680, 500000), value: Number(r.gflops.toFixed(2)), unit: "GFLOPS" };
       } else if (step.key === "cpu_fp32_nbody") {
-        const r = await runWorker("fp32_nbody", 3000, signal);
+        const r = await runWorker("fp32_nbody", cpu1tDur, signal);
         metric = { score: clampScore(r.gflops * 580, 500000), value: Number(r.gflops.toFixed(2)), unit: "GFLOPS" };
+      } else if (step.key === "cpu_image_fft_cv") {
+        const r = await runWorker("image_fft_cv", cpu1tDur, signal);
+        metric = { score: clampScore(r.mpix * 32, 500000), value: Number(r.mpix.toFixed(2)), unit: "MPix/s" };
       } else if (step.key === "cpu_wasm_native") {
-        const r = await runWorker("wasm_native", 3000, signal);
+        const r = await runWorker("wasm_native", cpu1tDur, signal);
         metric = { score: clampScore(r.mops * 0.46, 500000), value: Number(r.mops.toFixed(0)), unit: r.usedWasm ? "MOPS (WASM)" : "MOPS" };
+      } else if (step.key === "cpu_wasm_simd128") {
+        const r = await runWorker("wasm_simd128", cpu1tDur, signal);
+        metric = { score: clampScore(r.gflops * 185, 500000), value: Number(r.gflops.toFixed(2)), unit: r.usedSimd ? "GFLOPS (SIMD128)" : "GFLOPS" };
       } else if (step.key === "cpu_crypto_aes_sha") {
-        const r = await runWorker("crypto", 3200, signal);
+        const r = await runWorker("crypto", cpu1tDur + 200, signal);
         metric = { score: clampScore(r.mbps * 1.8, 500000), value: Number(r.mbps.toFixed(0)), unit: "MB/s" };
       } else if (step.key === "cpu_compress_json") {
-        const r = await runWorker("compress_json", 3000, signal);
+        const r = await runWorker("compress_json", cpu1tDur, signal);
         metric = { score: clampScore(r.mbps * 4.9, 500000), value: Number(r.mbps.toFixed(1)), unit: "MB/s" };
       } else if (step.key === "cpu_raytrace_1t") {
-        const r = await runWorker("raytrace", 3200, signal);
+        const r = await runWorker("raytrace", cpu1tDur, signal);
         metric = { score: clampScore(r.mrays * 105, 500000), value: Number(r.mrays.toFixed(2)), unit: "MRays/s" };
       }
 
-      // ---- CPU MULTI & SCHEDULER (3.6s each + 5-wave 12.5s sustained stress) ----
+      // ---- CPU MULTI & HETEROGENEOUS SCHEDULER ----
       else if (step.key === "cpu_multi_int_crypto") {
-        const rs = await runParallelWorkers("wasm_native", workers, 3600, signal);
+        const rs = await runParallelWorkers("wasm_native", workers, cpuNtDur, signal);
         const total = rs.reduce((s, r) => s + r.mops, 0);
         metric = { score: clampScore(total * 0.24), value: Number((total / 1000).toFixed(2)), unit: `GOPS (${workers}T)` };
+      } else if (step.key === "cpu_multi_wasm_simd") {
+        const rs = await runParallelWorkers("wasm_simd128", workers, cpuNtDur, signal);
+        const total = rs.reduce((s, r) => s + r.gflops, 0);
+        metric = { score: clampScore(total * 96), value: Number(total.toFixed(1)), unit: `GFLOPS (${workers}T)` };
       } else if (step.key === "cpu_multi_fp64") {
-        const rs = await runParallelWorkers("fp64_gemm", workers, 3600, signal);
+        const rs = await runParallelWorkers("fp64_gemm", workers, cpuNtDur, signal);
         const total = rs.reduce((s, r) => s + r.gflops, 0);
         metric = { score: clampScore(total * 620), value: Number(total.toFixed(2)), unit: `GFLOPS (${workers}T)` };
       } else if (step.key === "cpu_multi_raytrace") {
-        const rs = await runParallelWorkers("raytrace", workers, 3600, signal);
+        const rs = await runParallelWorkers("raytrace", workers, cpuNtDur, signal);
         const total = rs.reduce((s, r) => s + r.mrays, 0);
         metric = { score: clampScore(total * 68), value: Number(total.toFixed(1)), unit: `MRays/s (${workers}T)` };
       } else if (step.key === "cpu_multi_compress") {
-        const rs = await runParallelWorkers("compress_json", workers, 3600, signal);
+        const rs = await runParallelWorkers("compress_json", workers, cpuNtDur, signal);
         const total = rs.reduce((s, r) => s + r.mbps, 0);
         metric = { score: clampScore(total * 6.5), value: Number(total.toFixed(0)), unit: `MB/s (${workers}T)` };
+      } else if (step.key === "cpu_multi_workqueue") {
+        const wq = await runCooperativeWorkQueue(workers, cpuNtDur + 200, signal);
+        diagnostics.heteroCoreRatio = wq.heteroCoreRatio;
+        metric = { score: clampScore(wq.tasksPerSec * 3.0), value: Number(wq.tasksPerSec.toFixed(0)), unit: `Tasks/s (${workers}T)` };
       } else if (step.key === "cpu_multi_sustained") {
-        // 5 consecutive 2.5s waves (12.5s continuous load) to expose XNU scheduler balance, DVFS ramp & thermal throttling
+        // 5 consecutive waves of continuous load to expose XNU scheduler balance, DVFS ramp & thermal throttling
         const WAVES = 5;
         const waveTotals = [];
         const balanceRatios = [];
@@ -2464,7 +3579,7 @@ export async function executeBenchmark(mode, opts) {
             stepZh: `ArmCpu 调度与稳态 · 第 ${w + 1}/${WAVES} 波全核持续压测 (${workers}T)`,
             stepEn: `Scheduler & Thermal · Wave ${w + 1}/${WAVES} Sustained (${workers}T)`,
           });
-          const wr = await runParallelWorkers("fp32_nbody", workers, 2500, signal);
+          const wr = await runParallelWorkers("fp32_nbody", workers, cpuWaveDur, signal);
           const vals = wr.map((r) => r.gflops).sort((a, b) => a - b);
           const total = vals.reduce((s, v) => s + v, 0);
           waveTotals.push(Number(total.toFixed(2)));
@@ -2483,36 +3598,41 @@ export async function executeBenchmark(mode, opts) {
         metric = { score: clampScore(avg * 450), value: stability, unit: `% (${avg.toFixed(1)} GF)` };
       }
 
-      // ---- MEMORY, CACHE & I/O (3.0–3.6s each) ----
+      // ---- MEMORY, CACHE, DATABASE & SYSTEM I/O ----
       else if (step.key === "mem_seq_read") {
-        const r = await runWorker("mem_read", 3000, signal);
+        const r = await runWorker("mem_read", memDur, signal);
         metric = { score: clampScore(r.gbs * 185, 500000), value: Number(r.gbs.toFixed(1)), unit: "GB/s" };
       } else if (step.key === "mem_seq_write") {
-        const r = await runWorker("mem_write", 3000, signal);
+        const r = await runWorker("mem_write", memDur, signal);
         metric = { score: clampScore(r.gbs * 165, 500000), value: Number(r.gbs.toFixed(1)), unit: "GB/s" };
       } else if (step.key === "mem_stream_triad") {
-        const r = await runWorker("mem_triad", 3200, signal);
+        const r = await runWorker("mem_triad", memDur + 200, signal);
         metric = { score: clampScore(r.gbs * 210, 500000), value: Number(r.gbs.toFixed(1)), unit: "GB/s" };
       } else if (step.key === "mem_cache_staircase") {
-        const r = await runWorker("cache_staircase", 3600, signal);
+        const r = await runWorker("cache_staircase", memDur + 600, signal);
         diagnostics.cacheStaircase = r;
         const dramScore = clampScore(420000 / Math.max(r.dram_32m, 5), 500000);
         metric = { score: dramScore, value: r.dram_32m, unit: "ns (32M DRAM)" };
+      } else if (step.key === "mem_btree_sqlite") {
+        const r = await runWorker("btree_sqlite", memDur, signal);
+        metric = { score: clampScore(r.mops * 32, 500000), value: Number(r.mops.toFixed(1)), unit: "MOps/s" };
       } else if (step.key === "mem_multi_bw") {
         const mw = Math.min(16, Math.max(2, workers));
-        const rs = await runParallelWorkers("mem_triad", mw, 3400, signal);
+        const rs = await runParallelWorkers("mem_triad", mw, memDur + 300, signal);
         const total = rs.reduce((s, r) => s + r.gbs, 0);
         metric = { score: clampScore(total * 85, 500000), value: Number(total.toFixed(1)), unit: `GB/s (${mw}T)` };
       } else if (step.key === "apple_storage_io") {
         metric = await benchStorageIO(signal);
       } else if (step.key === "apple_audio_dsp") {
         metric = await benchAudioDsp(signal);
+      } else if (step.key === "apple_pdf_vector_2d") {
+        metric = await benchPdfVector2D(isFull ? 2000 : 2400, signal);
       }
 
-      // ---- GPU & COMPOSITOR (3.4–4.0s adaptive high-load each + iOS Safari context-loss recovery) ----
+      // ---- GPU, MULTI-PASS HDR, PARTICLE FLUID & COMPOSITOR ----
       else if (step.cat === "gpu") {
         if (step.key === "gpu_webgpu_compute") {
-          metric = await gpuBenchWebGPUCompute(3600, signal, false);
+          metric = await gpuBenchWebGPUCompute(gpuDur + 200, signal, false);
         } else if (step.key === "apple_vsync_compositor") {
           const previewWrap = getGpuCanvas ? getGpuCanvas()?.parentElement : null;
           const vs = await benchVsyncCompositor(signal, previewWrap);
@@ -2522,10 +3642,12 @@ export async function executeBenchmark(mode, opts) {
           const activeGl = await ensureGL();
           if (activeGl) {
             if (step.key === "gpu_pso_compile") metric = await gpuBenchPsoCompile(activeGl, signal);
-            else if (step.key === "gpu_shader_fp32") metric = await gpuBenchFractalAlu(activeGl, 3600, signal);
-            else if (step.key === "gpu_raymarch_3d") metric = await gpuBenchRaymarch3D(activeGl, 4000, signal);
-            else if (step.key === "gpu_geometry_tris") metric = await gpuBenchGeometryTris(activeGl, 3600, signal);
-            else if (step.key === "gpu_texture_fill") metric = await gpuBenchTextureFill(activeGl, 3400, signal);
+            else if (step.key === "gpu_shader_fp32") metric = await gpuBenchFractalAlu(activeGl, gpuDur, signal);
+            else if (step.key === "gpu_raymarch_3d") metric = await gpuBenchRaymarch3D(activeGl, gpuDur + 300, signal);
+            else if (step.key === "gpu_bloom_postfx") metric = await gpuBenchBloomPostFx(activeGl, gpuDur, signal);
+            else if (step.key === "gpu_geometry_tris") metric = await gpuBenchGeometryTris(activeGl, gpuDur, signal);
+            else if (step.key === "gpu_particle_sph") metric = await gpuBenchParticleSph(activeGl, gpuDur, signal);
+            else if (step.key === "gpu_texture_fill") metric = await gpuBenchTextureFill(activeGl, gpuDur, signal);
           }
         }
       }
@@ -2583,17 +3705,18 @@ export async function executeBenchmark(mode, opts) {
 
       // ---- NPU / ANE & METAL AI COMPUTE MODE ----
       else if (step.cat === "npu") {
-        if (step.key === "npu_webnn_infer") metric = await npuBenchWebNN(3000, signal);
-        else if (step.key === "npu_webgpu_fp16_gemm") metric = await npuBenchWebGpuFp16Gemm(3200, signal);
-        else if (step.key === "npu_webgpu_int8_dp4a") metric = await npuBenchWebGpuInt8Dp4a(3000, signal);
-        else if (step.key === "npu_webgpu_attention") metric = await npuBenchWebGpuAttention(3000, signal);
-        else if (step.key === "npu_cpu_int8_wasm") metric = await npuBenchCpuInt8(2400, signal);
+        if (step.key === "npu_webnn_infer") metric = await npuBenchWebNN(npuDur, signal);
+        else if (step.key === "npu_webgpu_fp16_gemm") metric = await npuBenchWebGpuFp16Gemm(npuDur + 200, signal);
+        else if (step.key === "npu_webgpu_int8_dp4a") metric = await npuBenchWebGpuInt8Dp4a(npuDur, signal);
+        else if (step.key === "npu_webgpu_attention") metric = await npuBenchWebGpuAttention(npuDur, signal);
+        else if (step.key === "npu_llm_decode") metric = await npuBenchLlmDecode(npuDur + 200, signal);
+        else if (step.key === "npu_cpu_int8_wasm") metric = await npuBenchCpuInt8(npuDur, signal);
       }
 
       if (metric) {
         scores.subtests[step.key] = metric;
-        // Keep storage/audio/vsync in subtests; only fold core hardware metrics into category score
-        if (!["apple_storage_io", "apple_audio_dsp", "apple_vsync_compositor"].includes(step.key)) {
+        // Keep storage/audio/2D-PDF/vsync in subtests; only fold core hardware metrics into category score
+        if (!["apple_storage_io", "apple_audio_dsp", "apple_pdf_vector_2d", "apple_vsync_compositor"].includes(step.key)) {
           bucket[step.cat].push(metric.score);
           if (step.cat === "extreme_cpu") {
             scores.cpu_extreme = geoMean(bucket.extreme_cpu);
