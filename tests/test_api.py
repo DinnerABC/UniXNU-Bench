@@ -1278,3 +1278,66 @@ def test_v25_geekbench_workloads_and_overall_npu_scoring(client: TestClient, mon
     assert created["scores"]["overall"] > 10000
     detail = client.get(f"/api/v1/submissions/{created['id']}").json()
     assert detail["percentiles"]["npu"] == 100
+
+
+def test_probe_virtio_ane_detection(tmp_path) -> None:
+    import os
+    import subprocess
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[1] / "backend" / "main.py"
+    ).read_text(encoding="utf-8")
+    start = source.index(
+        "  if command -v ioreg >/dev/null 2>&1; then",
+        source.rindex("\n", 0, source.index('ANE_HIT="$(ioreg')) - 80,
+    )
+    end = source.index("\n  fi", source.index('echo "ane_node=missing"', start))
+    snippet = source[start:end + len("\n  fi")].replace("\\\\n", "\\n")
+
+    ioreg = tmp_path / "ioreg"
+    ioreg.write_text(
+        '#!/bin/sh\nprintf \'%s\\n\' "$MOCK_IOREG"\n',
+        encoding="utf-8",
+    )
+    ioreg.chmod(0o755)
+
+    cases = [
+        (
+            '+-o AppleH11ANEInterface  <class AppleH11ANEInterface>\n'
+            '  "AppleANEPerfCounterReadFunction" = 1',
+            {"ane_node": "present", "ane_class": "AppleH11ANEInterface"},
+        ),
+        (
+            '+-o BaldurCdsp  <class BaldurCdsp, registered, matched, active>\n'
+            '+-o AppleVirtIONeuralEngineDeviceUserClient\n'
+            '+-o AppleVirtIONeuralEngineDevice  <class AppleVirtIONeuralEngineDevice>\n'
+            '  "NativeANEABI" = 3\n'
+            '  "BaldurANEABI" = 3',
+            {"ane_node": "present", "ane_class": "AppleVirtIONeuralEngineDevice"},
+        ),
+        (
+            '+-o QcomCdsp  <class QcomCdsp, registered, matched, active>',
+            {"ane_node": "present", "ane_class": "QcomCdsp"},
+        ),
+        (
+            '+-o AppleARMPlatform  <class AppleARMPlatform>',
+            {"ane_node": "missing"},
+        ),
+    ]
+
+    for registry, expected in cases:
+        result = subprocess.run(
+            ["/bin/sh", "-c", snippet],
+            env={
+                **os.environ,
+                "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                "MOCK_IOREG": registry,
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout.splitlines() == [
+            f"{key}={value}" for key, value in expected.items()
+        ]

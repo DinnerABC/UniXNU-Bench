@@ -382,10 +382,13 @@ collect_report() {{
     echo "appleneuralengine=missing"
   fi
   if command -v ioreg >/dev/null 2>&1; then
-    ANE_HIT="$(ioreg -l -w 0 2>/dev/null | grep -m 3 -iE 'AppleH11ANE|H11ANE|ANEInterface|neural-engine|ane-drv' || true)"
+    ANE_HIT="$(ioreg -l -w 0 2>/dev/null | grep -iE 'AppleH11ANE|H11ANE|ANEInterface|neural-engine|ane-drv|AppleVirtIONeuralEngine|neuralengine|QcomCdsp|BaldurCdsp' || true)"
     if [ -n "$ANE_HIT" ]; then
       echo "ane_node=present"
-      ANE_CLS="$(printf '%s\\n' "$ANE_HIT" | grep -m 1 -oE 'Apple[A-Za-z0-9]*ANE[A-Za-z0-9]*' || true)"
+      ANE_CLS="$(printf '%s\\n' "$ANE_HIT" | grep -oE 'Apple[A-Za-z0-9]*(ANE|NeuralEngine)[A-Za-z0-9]*' | grep -v 'UserClient$' | head -n 1 || true)"
+      if [ -z "$ANE_CLS" ]; then
+        ANE_CLS="$(printf '%s\\n' "$ANE_HIT" | grep -oE 'QcomCdsp|BaldurCdsp' | head -n 1 || true)"
+      fi
       if [ -n "$ANE_CLS" ]; then printf 'ane_class=%s\\n' "$ANE_CLS"; fi
     else
       echo "ane_node=missing"

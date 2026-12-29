@@ -529,16 +529,28 @@ static NSDictionary *probe_ane_presence(void) {
         auto pNext = (fn_next)dlsym(h, "IOIteratorNext");
         auto pRel = (fn_rel)dlsym(h, "IOObjectRelease");
         if (pMatch && pGet && pNext && pRel) {
-            uint32_t iter = 0;
-            CFMutableDictionaryRef match = pMatch("AppleH11ANEInterface");
-            if (match && pGet(0, match, &iter) == KERN_SUCCESS) {
+            const char *candidates[] = {
+                "AppleH11ANEInterface",
+                "AppleVirtIONeuralEngineDevice",
+                "QcomCdsp",
+                "BaldurCdsp",
+            };
+            for (const char *candidate : candidates) {
+                uint32_t iter = 0;
+                CFMutableDictionaryRef match = pMatch(candidate);
+                if (!match || pGet(0, match, &iter) != KERN_SUCCESS)
+                    continue;
+                if (!iter)
+                    continue;
                 uint32_t svc = pNext(iter);
                 if (svc) {
                     aneNode = YES;
-                    aneClass = @"AppleH11ANEInterface";
+                    aneClass = [NSString stringWithUTF8String:candidate];
                     pRel(svc);
                 }
                 pRel(iter);
+                if (svc)
+                    break;
             }
         }
         dlclose(h);
