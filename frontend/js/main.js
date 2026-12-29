@@ -9,6 +9,7 @@ import { escapeHtml, fmtNum, chipKindLabel, osBadgeHtml, platformBadgeHtml, page
 import { unlockCrabAudio, isDesktopNonUniXnu, playCrabEasterEgg } from "./crabEaster.js";
 import { runMetalFeatureProbe } from "./metalProbe.js";
 import { exportScoreCardPng } from "./scoreCard.js";
+import { showChangelogModal, closeChangelogModal, isChangelogModalOpen } from "./changelog.js";
 
 const TEXT = {
   zh: {
@@ -1953,6 +1954,11 @@ function render() {
   if (footerEl) footerEl.textContent = L("footer");
   const langBtn = document.getElementById("lang-toggle");
   if (langBtn) langBtn.textContent = state.lang === "zh" ? "EN" : "中文";
+  const clBtn = document.getElementById("changelog-toggle");
+  if (clBtn) {
+    clBtn.textContent = state.lang === "zh" ? "更新日志" : "Changelog";
+    clBtn.title = clBtn.textContent;
+  }
   renderAuthSlot();
 
   const isExpanded = state.phase !== "idle";
@@ -2955,7 +2961,13 @@ async function openRunModal(runId) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && modalRoot.innerHTML) modalRoot.innerHTML = "";
+  if (e.key === "Escape") {
+    if (isChangelogModalOpen()) {
+      closeChangelogModal();
+    } else if (modalRoot.innerHTML) {
+      modalRoot.innerHTML = "";
+    }
+  }
 });
 
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
@@ -2998,12 +3010,18 @@ function initChrome() {
     try { localStorage.setItem("unixnu_bench_theme", isDark ? "light" : "dark"); } catch {}
     applyTheme();
   });
+  document.getElementById("changelog-toggle")?.addEventListener("click", () => {
+    showChangelogModal(state.lang);
+  });
   document.getElementById("lang-toggle")?.addEventListener("click", () => {
     state.lang = state.lang === "zh" ? "en" : "zh";
     localStorage.setItem("unixnu_bench_lang", state.lang);
     document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
     applyTheme();
     render();
+    if (isChangelogModalOpen()) {
+      showChangelogModal(state.lang);
+    }
   });
 }
 
@@ -3174,6 +3192,10 @@ async function boot() {
     window.history.replaceState({}, "", window.location.pathname);
   }
   render();
+  const migrationOpened = showDomainMigrationModal();
+  if (!migrationOpened && !triggerCrabPreview) {
+    showChangelogModal(state.lang);
+  }
   const [me, boardData, catalog] = await Promise.all([
     api.getMe().catch(() => ({ authenticated: false, oauth_configured: false, callback_url: "", user: null })),
     api.getLeaderboard({
@@ -3196,7 +3218,6 @@ async function boot() {
   // Never auto-restore terminal probe across page opens/browsers (prevents cross-browser smurfing)
   render();
   refreshMetalProbe(false);
-  showDomainMigrationModal();
   if (triggerCrabPreview) {
     setTimeout(() => {
       triggerDesktopCrabEaster(null, { force: true });
@@ -3212,9 +3233,9 @@ function isLegacyDomain() {
 }
 
 function showDomainMigrationModal() {
-  if (!isLegacyDomain()) return;
-  if (sessionStorage.getItem("uxb_migration_dismissed") === "1") return;
-  if (document.getElementById("domain-migration-modal")) return;
+  if (!isLegacyDomain()) return false;
+  if (sessionStorage.getItem("uxb_migration_dismissed") === "1") return false;
+  if (document.getElementById("domain-migration-modal")) return true;
   const targetPath = window.location.pathname.replace(/^\/test(?=\/|$)/, "") || "/";
   const targetUrl = `${NEW_SITE_ORIGIN}${targetPath}${window.location.search}${window.location.hash}`;
   const isZh = state.lang === "zh";
@@ -3240,7 +3261,9 @@ function showDomainMigrationModal() {
   wrap.querySelector("#btn-stay-old-domain")?.addEventListener("click", () => {
     sessionStorage.setItem("uxb_migration_dismissed", "1");
     wrap.remove();
+    showChangelogModal(state.lang);
   });
+  return true;
 }
 
 boot();
