@@ -61,7 +61,7 @@ class Settings:
     session_secret: str = _load_session_secret()
     session_cookie_name: str = "uxb_session"
     session_ttl_seconds: int = 30 * 24 * 3600
-    bench_version: str = "v2.3"
+    bench_version: str = "v2.4"
 
     soc_db_dir: Path = ROOT_DIR / "soc-db"
     frontend_dir: Path = _resolve_frontend_dir()

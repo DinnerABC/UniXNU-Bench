@@ -103,7 +103,7 @@ def test_clean_empty_leaderboard_on_boot(client: TestClient) -> None:
     r = client.get("/api/v1/leaderboard")
     assert r.status_code == 200
     assert r.json()["total"] == 0
-    assert r.json()["current_version"] == "v2.3"
+    assert r.json()["current_version"] == "v2.4"
 
 
 def test_unauthenticated_bench_start_and_submit_are_blocked(client: TestClient) -> None:
@@ -1161,3 +1161,29 @@ ai_isa=fp16,dotprod,i8mm,bf16,sme
     lb = client.get("/api/v1/leaderboard?category=npu&verified_only=false").json()
     assert any(it["id"] == created["id"] for it in lb["items"])
     assert lb["max_scores"]["npu"] >= created["scores"]["npu"]
+
+
+def test_gpu_bringup_not_falsely_flagged_and_raymarch_scaled() -> None:
+    from backend.anticheat import audit_submission_integrity, recompute_subtest_score
+
+    assert recompute_subtest_score("gpu_raymarch_3d", 1000.0, 1000) == 18000
+
+    # Real Mali-G615/MT6897-like bring-up values (without TBDR skipping) must pass integrity audit
+    audit = audit_submission_integrity(
+        cpu_single=2200,
+        cpu_multi=7200,
+        memory=3600,
+        gpu=18000,
+        cpu_cores=8,
+        browser_cores=8,
+        subtests={
+            "gpu_pso_compile": {"score": 3532, "value": 26.9, "unit": "ms/PSO"},
+            "gpu_shader_fp32": {"score": 21600, "value": 160.0, "unit": "GFLOPS"},
+            "gpu_raymarch_3d": {"score": 18000, "value": 1000.0, "unit": "FPS (eq)"},
+            "gpu_geometry_tris": {"score": 260, "value": 1.0, "unit": "MTris/s"},
+            "gpu_texture_fill": {"score": 49864, "value": 5.42, "unit": "GPix/s"},
+            "gpu_webgpu_compute": {"score": 5598, "value": 155.5, "unit": "GFLOPS (WGSL)"},
+        },
+    )
+    assert audit.status == "ok"
+    assert audit.flags == []

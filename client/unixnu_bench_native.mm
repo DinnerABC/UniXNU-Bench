@@ -886,7 +886,7 @@ int main(int argc, const char *argv[]) {
             NSMutableDictionary *payload = [@{
                 @"schema_version": @"1.0",
                 @"mode": @"npu",
-                @"client_version": @"native-apple-2.3",
+                @"client_version": @"native-apple-2.4",
                 @"submitter": @"github-authenticated",
                 @"notes": [NSString stringWithFormat:@"Native NPU/ANE · simdgroup_matrix=%@",
                            [npuRes[@"simdgroup_matrix_ok"] boolValue] ? @"OK" : @"NO"],
@@ -1025,7 +1025,7 @@ int main(int argc, const char *argv[]) {
         NSMutableDictionary *payload = [@{
             @"schema_version": @"1.0",
             @"mode": @"overall",
-            @"client_version": @"native-apple-2.3",
+            @"client_version": @"native-apple-2.4",
             @"submitter": @"github-authenticated",
             @"notes": [NSString stringWithFormat:@"Native Metal/Accelerate/VideoToolbox/ANE · IOSurface=%@",
                        [metal[@"iosurface_ok"] boolValue] ? @"OK" : @"N/A"],

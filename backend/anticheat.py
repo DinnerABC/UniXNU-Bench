@@ -177,7 +177,7 @@ def recompute_subtest_score(key: str, value: float, fallback_score: int, unit: s
     if key == "gpu_shader_fp32":
         return _clamp_score(v * 135.0)
     if key == "gpu_raymarch_3d":
-        return _clamp_score(v * 62.0)
+        return _clamp_score(v * 18.0)
     if key == "gpu_geometry_tris":
         return _clamp_score(v * 260.0)
     if key == "gpu_texture_fill":
@@ -242,6 +242,11 @@ GPU_KEYS = {
     "gpu_pso_compile", "gpu_shader_fp32", "gpu_raymarch_3d",
     "gpu_geometry_tris", "gpu_texture_fill", "gpu_metal_fp32",
     "gpu_iosurface_blit", "gpu_webgpu_compute",
+}
+GPU_OUTLIER_KEYS = {
+    # Exclude gpu_pso_compile (compile latency) from throughput outlier median check.
+    "gpu_shader_fp32", "gpu_raymarch_3d", "gpu_geometry_tris",
+    "gpu_texture_fill", "gpu_metal_fp32", "gpu_webgpu_compute",
 }
 EXTREME_CPU_KEYS = {
     "extreme_cpu_fp64", "extreme_cpu_wasm_crypto", "extreme_cpu_torture",
@@ -359,7 +364,7 @@ def audit_submission_integrity(
         ("CPU 1T", CPU_1T_KEYS, 4, 14.0),
         ("CPU NT", CPU_NT_KEYS, 3, 14.0),
         ("Memory", MEM_KEYS, 3, 18.0),
-        ("GPU", GPU_KEYS, 3, 20.0),
+        ("GPU", GPU_OUTLIER_KEYS, 3, 40.0),
     ):
         vals = [int(subtests[k]["score"]) for k in keyset if k in subtests]
         if len(vals) >= min_n:

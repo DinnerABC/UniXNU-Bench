@@ -13,8 +13,8 @@
  *      2048x2048 Mipmap Texture Fillrate, WebGPU WGSL Compute Shader (when supported)
  */
 
-export const BENCH_VERSION = "v2.3";
-export const BENCH_CLIENT_VERSION = "web-2.3";
+export const BENCH_VERSION = "v2.4";
+export const BENCH_CLIENT_VERSION = "web-2.4";
 
 const WORKER_SOURCE = `
 // ---- Tiny programmatic WASM encoder so bytecode is guaranteed valid ----
@@ -635,10 +635,18 @@ function withTimeout(promise, ms, label = "GPU op") {
   });
 }
 
-function gpuSync(gl) {
-  // 1x1 readPixels forces a genuine GPU fence drain across D3D11, Metal, Vulkan, OpenGL ES & iOS Safari
+let syncCorner = 0;
+function gpuSync(gl, w = 1, h = 1) {
+  // Force full GPU drain across D3D11, Metal (TBDR), Vulkan, OpenGL ES & iOS Safari.
+  // Rotating the 1x1 readback across corners prevents tile-0-only culling on TBDR GPUs.
   gl.flush();
-  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, SYNC_PX);
+  const maxX = Math.max(0, (w | 0) - 1);
+  const maxY = Math.max(0, (h | 0) - 1);
+  const c = syncCorner++ & 3;
+  const rx = c & 1 ? maxX : 0;
+  const ry = c & 2 ? maxY : 0;
+  gl.readPixels(rx, ry, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, SYNC_PX);
+  if (typeof gl.finish === "function") gl.finish();
 }
 
 function getFragPrecision(gl) {
@@ -751,7 +759,7 @@ async function runAdaptiveGpuLoop({ gl, target, durationMs, signal, drawOne, dra
   gl.viewport(0, 0, fboW, fboH);
   const w0 = performance.now();
   drawOne(0);
-  gpuSync(gl);
+  gpuSync(gl, fboW, fboH);
   const singleMs = Math.max(0.25, performance.now() - w0);
 
   let batch = Math.max(1, Math.min(maxBatch, Math.round(targetBurstMs / singleMs)));
@@ -770,7 +778,7 @@ async function runAdaptiveGpuLoop({ gl, target, durationMs, signal, drawOne, dra
     for (let k = 0; k < batch; k++) {
       drawOne(totalDraws++);
     }
-    gpuSync(gl);
+    gpuSync(gl, fboW, fboH);
     const bMs = Math.max(0.2, performance.now() - b0);
 
     // Smoothly adjust burst size to keep GPU ~95-99% busy while staying safely below watchdog/TDR limits
@@ -850,7 +858,8 @@ async function gpuBenchFractalAlu(gl, durationMs, signal) {
         if (m2 > 16.0) z *= 0.25;
       }
       vec3 col = 0.5 + 0.5 * cos(acc * 0.08 + vec3(0.2, 1.4, 2.7));
-      gl_FragColor = vec4(col, 1.0);
+      // Translucent alpha + GL_BLEND prevents TBDR GPUs (Apple AGX, Mali, Adreno) from skipping overwritten draws.
+      gl_FragColor = vec4(col, 0.25);
     }
   `;
   const prog = buildProgram(gl, FULLSCREEN_VS, fs);
@@ -864,6 +873,8 @@ async function gpuBenchFractalAlu(gl, durationMs, signal) {
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
   const uT = gl.getUniformLocation(prog, "u_t");
 
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   const { isMobile } = isMobileOrSafari();
   const target = createOffscreenTarget(gl, isMobile ? 768 : 1024, isMobile ? 768 : 1024, false);
   try {
@@ -881,6 +892,7 @@ async function gpuBenchFractalAlu(gl, durationMs, signal) {
     const gflops = (totalDraws * pixels * 96 * 14 / 1e9) / sec;
     return { score: clampScore(gflops * 135), value: Number(gflops.toFixed(1)), unit: "GFLOPS" };
   } finally {
+    gl.disable(gl.BLEND);
     if (target) target.destroy();
     gl.deleteBuffer(buf);
     gl.deleteProgram(prog);
@@ -927,7 +939,8 @@ async function gpuBenchRaymarch3D(gl, durationMs, signal) {
         float fres = pow(1.0 - max(dot(n, -rd), 0.0), 3.0);
         col = vec3(0.12, 0.36, 0.78) * diff + vec3(0.88, 0.93, 1.0) * spec + vec3(0.35, 0.52, 0.82) * fres * 0.5;
       }
-      gl_FragColor = vec4(pow(col, vec3(0.85)), 1.0);
+      // Translucent alpha + GL_BLEND defeats TBDR dead-draw elimination across Apple AGX / Mali / Adreno.
+      gl_FragColor = vec4(pow(col, vec3(0.85)), 0.25);
     }
   `;
   const prog = buildProgram(gl, FULLSCREEN_VS, fs);
@@ -941,6 +954,8 @@ async function gpuBenchRaymarch3D(gl, durationMs, signal) {
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
   const uT = gl.getUniformLocation(prog, "u_t");
 
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   const { isMobile } = isMobileOrSafari();
   const target = createOffscreenTarget(gl, isMobile ? 640 : 1024, isMobile ? 480 : 640, false);
   try {
@@ -954,10 +969,11 @@ async function gpuBenchRaymarch3D(gl, durationMs, signal) {
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       },
     });
-    // Normalize FPS to 640x400 reference pixel count so high-res FBO scaling remains fair across all GPUs
+    // Normalize FPS to 640x400 reference pixel count; multiplier 18 matches other GPU subtest scales.
     const normFps = (totalDraws / sec) * ((width * height) / (640 * 400));
-    return { score: clampScore(normFps * 62), value: Number(normFps.toFixed(1)), unit: "FPS (eq)" };
+    return { score: clampScore(normFps * 18), value: Number(normFps.toFixed(1)), unit: "FPS (eq)" };
   } finally {
+    gl.disable(gl.BLEND);
     if (target) target.destroy();
     gl.deleteBuffer(buf);
     gl.deleteProgram(prog);
@@ -1365,7 +1381,7 @@ async function gpuBenchExtremeFp32Burn(gl, durationMs, signal) {
         v.zw = vec2(sin(v.z + v.x), cos(v.w - v.y));
         acc += abs(v.xyz) * 0.004;
       }
-      gl_FragColor = vec4(fract(acc + vec3(0.1, 0.3, 0.6)), 1.0);
+      gl_FragColor = vec4(fract(acc + vec3(0.1, 0.3, 0.6)), 0.25);
     }
   `;
   const prog = buildProgram(gl, FULLSCREEN_VS, fs);
@@ -1379,6 +1395,8 @@ async function gpuBenchExtremeFp32Burn(gl, durationMs, signal) {
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
   const uT = gl.getUniformLocation(prog, "u_t");
 
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   const { isMobile } = isMobileOrSafari();
   const sz = isMobile ? 1024 : 2048;
   const target = createOffscreenTarget(gl, sz, sz, false);
@@ -1388,7 +1406,7 @@ async function gpuBenchExtremeFp32Burn(gl, durationMs, signal) {
       target,
       durationMs,
       signal,
-      maxBatch: 256,
+      maxBatch: 128,
       drawOne: (f) => {
         gl.uniform1f(uT, f * 0.03);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -1398,6 +1416,7 @@ async function gpuBenchExtremeFp32Burn(gl, durationMs, signal) {
     const gflops = (totalDraws * width * height * 256 * 24 / 1e9) / sec;
     return { score: clampScore(gflops * 10), value: Number(gflops.toFixed(1)), unit: "GFLOPS (2K Burn)" };
   } finally {
+    gl.disable(gl.BLEND);
     if (target) target.destroy();
     gl.deleteBuffer(buf);
     gl.deleteProgram(prog);
@@ -1458,7 +1477,7 @@ async function gpuBenchExtremeRaymarch(gl, durationMs, signal) {
         float spec = pow(max(dot(reflect(-l, n), -rd), 0.0), 48.0) * sh;
         col = (vec3(0.12, 0.42, 0.85) * diff + vec3(0.95, 0.96, 1.0) * spec + vec3(0.12, 0.16, 0.24)) * ao;
       }
-      gl_FragColor = vec4(pow(col, vec3(0.85)), 1.0);
+      gl_FragColor = vec4(pow(col, vec3(0.85)), 0.25);
     }
   `;
   const prog = buildProgram(gl, FULLSCREEN_VS, fs);
@@ -1472,6 +1491,8 @@ async function gpuBenchExtremeRaymarch(gl, durationMs, signal) {
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
   const uT = gl.getUniformLocation(prog, "u_t");
 
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   const { isMobile } = isMobileOrSafari();
   const target = createOffscreenTarget(gl, isMobile ? 896 : 1536, isMobile ? 640 : 1024, false);
   try {
@@ -1480,7 +1501,7 @@ async function gpuBenchExtremeRaymarch(gl, durationMs, signal) {
       target,
       durationMs,
       signal,
-      maxBatch: 96,
+      maxBatch: 64,
       drawOne: (f) => {
         gl.uniform1f(uT, f * 0.04);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -1489,6 +1510,7 @@ async function gpuBenchExtremeRaymarch(gl, durationMs, signal) {
     const normFps = (totalDraws / sec) * ((width * height) / (1024 * 640));
     return { score: clampScore(normFps * 18), value: Number(normFps.toFixed(1)), unit: "FPS (RT/AO)" };
   } finally {
+    gl.disable(gl.BLEND);
     if (target) target.destroy();
     gl.deleteBuffer(buf);
     gl.deleteProgram(prog);
