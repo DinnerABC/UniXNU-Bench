@@ -177,7 +177,7 @@ function benchIntSieve(durationMs) {
 }
 
 // 2. Dense 64x64 FP64 Matrix Multiplication
-function benchFp64Gemm(durationMs) {
+function benchFp64Gemm(durationMs, clock) {
   const N = 64;
   const A = new Float64Array(N * N);
   const B = new Float64Array(N * N);
@@ -187,6 +187,7 @@ function benchFp64Gemm(durationMs) {
     B[i] = ((i * 37 + 11) % 97) * 0.013;
   }
   const start = performance.now();
+  if (clock) durationMs = clock.deadline - start;
   let flops = 0;
   let sink = 0;
   while (performance.now() - start < durationMs) {
@@ -204,12 +205,14 @@ function benchFp64Gemm(durationMs) {
     sink += C[flops & 4095];
     flops += N * N * N * 2;
   }
-  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  const end = performance.now();
+  const sec = Math.max(0.05, (end - start) / 1000);
+  if (clock) Object.assign(clock, { start, end, sec });
   return { gflops: (flops / 1e9) / sec, checksum: sink };
 }
 
 // 3. FP32 N-Body Vector Physics Simulation
-function benchFp32Nbody(durationMs) {
+function benchFp32Nbody(durationMs, clock) {
   const N = 320;
   const px = new Float32Array(N), py = new Float32Array(N), pz = new Float32Array(N);
   const vx = new Float32Array(N), vy = new Float32Array(N), vz = new Float32Array(N);
@@ -221,6 +224,7 @@ function benchFp32Nbody(durationMs) {
     mass[i] = 0.5 + (i % 7) * 0.25;
   }
   const start = performance.now();
+  if (clock) durationMs = clock.deadline - start;
   let steps = 0;
   while (performance.now() - start < durationMs) {
     for (let i = 0; i < N; i++) {
@@ -241,16 +245,19 @@ function benchFp32Nbody(durationMs) {
     }
     steps++;
   }
-  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  const end = performance.now();
+  const sec = Math.max(0.05, (end - start) / 1000);
+  if (clock) Object.assign(clock, { start, end, sec });
   // ~20 FP32 ops per pair
   const gflops = (steps * N * N * 20 / 1e9) / sec;
   return { gflops, checksum: px[0] + py[1] };
 }
 
 // 4. Native WebAssembly Compute Kernel
-function benchWasm(durationMs) {
+function benchWasm(durationMs, clock) {
   const fn = getWasmBench();
   const start = performance.now();
+  if (clock) durationMs = clock.deadline - start;
   let totalIters = 0;
   let sink = 0;
   const BATCH = 2000000;
@@ -271,7 +278,9 @@ function benchWasm(durationMs) {
     }
     sink = a ^ b;
   }
-  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  const end = performance.now();
+  const sec = Math.max(0.05, (end - start) / 1000);
+  if (clock) Object.assign(clock, { start, end, sec });
   // ~7 native integer ops per iter
   return { mops: (totalIters * 7 / 1e6) / sec, usedWasm: Boolean(fn), checksum: sink >>> 0 };
 }
@@ -314,7 +323,7 @@ async function benchCrypto(durationMs) {
 }
 
 // 6. LZ77 Hash-Chain Compression + Structured JSON Parse/Stringify
-function benchCompressJson(durationMs) {
+function benchCompressJson(durationMs, clock) {
   const sample = [];
   for (let i = 0; i < 600; i++) {
     sample.push({
@@ -331,6 +340,7 @@ function benchCompressJson(durationMs) {
   const head = new Int32Array(4096);
 
   const start = performance.now();
+  if (clock) durationMs = clock.deadline - start;
   let bytesTotal = 0;
   let checksum = 0;
   while (performance.now() - start < durationMs) {
@@ -351,12 +361,14 @@ function benchCompressJson(durationMs) {
     checksum += matches + reStr.length;
     bytesTotal += src.length * 3;
   }
-  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  const end = performance.now();
+  const sec = Math.max(0.05, (end - start) / 1000);
+  if (clock) Object.assign(clock, { start, end, sec });
   return { mbps: (bytesTotal / (1024 * 1024)) / sec, checksum };
 }
 
 // 7. CPU Raytracing (Multi-sphere intersection + reflection bounces)
-function benchRaytrace(durationMs) {
+function benchRaytrace(durationMs, clock) {
   const spheres = [
     { x: 0, y: 0, z: -4, r2: 1.0 },
     { x: -1.6, y: 0.3, z: -4.8, r2: 0.81 },
@@ -365,6 +377,7 @@ function benchRaytrace(durationMs) {
   ];
   const W = 128, H = 96;
   const start = performance.now();
+  if (clock) durationMs = clock.deadline - start;
   let rays = 0;
   let lum = 0;
   while (performance.now() - start < durationMs) {
@@ -406,7 +419,9 @@ function benchRaytrace(durationMs) {
       }
     }
   }
-  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  const end = performance.now();
+  const sec = Math.max(0.05, (end - start) / 1000);
+  if (clock) Object.assign(clock, { start, end, sec });
   return { mrays: (rays / 1e6) / sec, checksum: lum };
 }
 
@@ -571,9 +586,10 @@ async function benchExtremeWasmCrypto(durationMs) {
 }
 
 // ---- v2.5 Geekbench 7-Class Real-World & Micro-Architectural Kernels ----
-function benchWasmSimd128(durationMs) {
+function benchWasmSimd128(durationMs, clock) {
   const fn = getWasmSimd128();
   const start = performance.now();
+  if (clock) durationMs = clock.deadline - start;
   let iters = 0, sink = 0;
   const BATCH = 500000;
   if (fn) {
@@ -594,7 +610,9 @@ function benchWasmSimd128(durationMs) {
       iters += 60000;
     }
   }
-  const sec = Math.max(0.05, (performance.now() - start) / 1000);
+  const end = performance.now();
+  const sec = Math.max(0.05, (end - start) / 1000);
+  if (clock) Object.assign(clock, { start, end, sec });
   return { gflops: (iters * 48 / 1e9) / sec, usedSimd: Boolean(fn), checksum: sink };
 }
 
@@ -1093,15 +1111,15 @@ self.onmessage = async (e) => {
 };
 `;
 
-function createWorker() {
-  const blob = new Blob([WORKER_SOURCE], { type: "application/javascript" });
+export function createWorker(extension = "") {
+  const blob = new Blob([WORKER_SOURCE, extension], { type: "application/javascript" });
   const url = URL.createObjectURL(blob);
   const w = new Worker(url);
   w._blobUrl = url;
   return w;
 }
 
-function killWorker(w) {
+export function killWorker(w) {
   try { w.terminate(); } catch {}
   if (w._blobUrl) URL.revokeObjectURL(w._blobUrl);
 }
@@ -1136,9 +1154,9 @@ function runParallelWorkers(task, count, durationMs, signal) {
   return Promise.all(Array.from({ length: count }, () => runWorker(task, durationMs, signal)));
 }
 
-function runCooperativeWorkQueue(workerCount, durationMs, signal) {
+export function runCooperativeWorkQueue(workerCount, durationMs, signal, sharedPool) {
   return new Promise((resolve, reject) => {
-    const pool = Array.from({ length: workerCount }, () => createWorker());
+    const pool = sharedPool ?? Array.from({ length: workerCount }, () => createWorker());
     const perWorker = new Int32Array(workerCount);
     const BATCH = 4;
     let nextChunk = 0;
@@ -1150,7 +1168,11 @@ function runCooperativeWorkQueue(workerCount, durationMs, signal) {
 
     const cleanup = () => {
       if (signal) signal.removeEventListener("abort", onAbort);
-      pool.forEach(killWorker);
+      if (sharedPool) {
+        for (const worker of pool) worker.onmessage = worker.onerror = null;
+      } else {
+        pool.forEach(killWorker);
+      }
     };
     const onAbort = () => {
       if (finished) return;
